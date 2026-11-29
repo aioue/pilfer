@@ -29,6 +29,7 @@ from ansible.parsing.vault import VaultLib, VaultSecret
 
 from pilfer import vault_set
 from pilfer.cli import PilferError
+from pilfer.inline import _yaml_double_quoted
 from pilfer.vault_set import set_keys
 
 PILFER_SCRIPT = Path(__file__).resolve().parents[1] / "pilfer.py"
@@ -63,7 +64,7 @@ def _vault(password: str = PASSWORD) -> VaultLib:
 
 
 def _expected_target(value: str) -> str:
-    return FIXTURE.replace('"old-value"', json.dumps(value, ensure_ascii=False))
+    return FIXTURE.replace('"old-value"', _yaml_double_quoted(value))
 
 
 class VaultSetBase(unittest.TestCase):
@@ -184,6 +185,17 @@ class TestVaultSet(VaultSetBase):
                 self.assertEqual(text, _expected_target(value))
                 self.assertEqual(yaml.safe_load(text)["target"], value)
 
+    def test_controls_and_line_breaks_round_trip(self) -> None:
+        # DEL, a C1 control, NEL, LS and the noncharacter U+FFFE are escaped in the
+        # quoted scalar, the same rendering pilfer open uses, so each loads back exactly.
+        for char in ("\x7f", "\x9f", "\x85", "\u2028", "\ufffe"):
+            value = f"a{char}b"
+            with self.subTest(value=repr(value)):
+                self._set("target", value)
+                text = self._view()
+                for loaded in (yaml.safe_load(text), AnsibleLoader(text).get_single_data()):
+                    self.assertEqual(loaded["target"], value)
+
     def test_edit_plaintext_names_a_tab_that_ansible_tolerates(self) -> None:
         text = "db_port: 5432\t# default\n"
         with self.assertRaises(PilferError) as caught:
@@ -243,7 +255,7 @@ class TestVaultSet(VaultSetBase):
         with self.assertRaises(PilferError):
             set_keys(self.vault, {"beta": SENTINEL, "nested": "x"}, str(self.password))
         with self.assertRaises(PilferError):
-            set_keys(self.vault, {"beta": SENTINEL, "target": "a\u0085b"}, str(self.password))
+            set_keys(self.vault, {"beta": SENTINEL, "target.x": "x"}, str(self.password))
         self._assert_untouched()
 
     def test_same_value_leaves_ciphertext_alone(self) -> None:
@@ -292,15 +304,6 @@ class TestVaultSet(VaultSetBase):
             pilfer.publish.write_atomic(target, b"new", mode=0o640, gid=os.getgid() + 12345)
         self.assertEqual(target.read_bytes(), b"new")
         self.assertEqual(target.stat().st_mode & 0o777, 0o640)
-
-    def test_unrepresentable_value_is_refused(self) -> None:
-        # NEL is a YAML 1.1 line break: inside the quoted scalar it would load as a space.
-        # U+FFFE is valid UTF-8 but the YAML reader rejects it.
-        for value in ("a\u0085b", "a￾b"):
-            with self.subTest(value=repr(value)):
-                with self.assertRaises(PilferError):
-                    self._set("target", value)
-                self._assert_untouched()
 
     # Password resolution
 
@@ -830,6 +833,13 @@ class TestReadValue(unittest.TestCase):
         with self._stdin(b"x" * (vault_set.MAX_STDIN_VALUE_BYTES + 1)):
             with self.assertRaises(PilferError):
                 vault_set.read_value("k")
+
+    def test_empty_stdin_does_not_suggest_passing_the_value(self) -> None:
+        # A value in argv shows in ps and shell history.
+        with self._stdin(b""), self.assertRaises(PilferError) as caught:
+            vault_set.read_value("k")
+        self.assertIn("Pipe the value on stdin", str(caught.exception))
+        self.assertNotIn("VALUE", str(caught.exception))
 
     def test_terminal_prompts_without_echo(self) -> None:
         with (

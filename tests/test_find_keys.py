@@ -266,12 +266,26 @@ class TestFindKeysHardening(FindKeysBase):
         self.assertEqual(code, 0, err)
         self.assertIn("token", out)
 
-    def test_a_non_yaml_file_does_not_hide_the_rest(self) -> None:
-        self._encrypt("\x00\x01 not yaml \x02" * 20, "blob.yml")
+    def _non_yaml_vaults(self) -> None:
+        (self.directory / "files").mkdir()
+        conf = "[main]\nname = x\npassword = {{ vault_pw }}\n"
+        (self.directory / "files" / "app.conf").write_bytes(_vault().encrypt(conf.encode()))
+        (self.directory / "files" / "blob.dat").write_bytes(
+            _vault().encrypt(b"\xff\xfe\x00\x80" * 20)
+        )
+
+    def test_a_vaulted_non_yaml_file_holds_no_keys_and_is_no_failure(self) -> None:
+        self._non_yaml_vaults()
         code, out, err = self._find("tail")
-        self.assertIn("secrets.yml: tail", out)
-        self.assertEqual(code, 2, err)
-        self.assertIn("does not parse as YAML", err)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), ["secrets.yml: tail"])
+        self.assertEqual(err, "")
+
+    def test_a_whole_file_vault_that_does_not_decrypt_is_still_a_failure(self) -> None:
+        (self.directory / "other.conf").write_bytes(_vault("a-different-password").encrypt(b"x"))
+        code, _, err = self._find("tail")
+        self.assertEqual(code, 2)
+        self.assertIn("other.conf", err)
 
     def test_malformed_envelope_is_reported_as_format_error(self) -> None:
         (self.directory / "bad.yml").write_bytes(b"$ANSIBLE_VAULT;1.1\nzz\n")
@@ -417,6 +431,21 @@ class TestNestedSet(FindKeysBase):
             self.assertNotIn("sv-", str(caught.exception))
             self._assert_untouched()
 
+    def test_a_path_starting_with_an_index_is_refused_with_advice(self) -> None:
+        listed = self._encrypt("- name: a\n  password: p\n", "listed.yml")
+        before = listed.read_bytes()
+        pw = str(self.password)
+        for argv in (
+            ("set", "-p", pw, str(listed), "[0].password", "v"),
+            ("update", "-p", pw, "--file", str(listed), "[0].password", "v"),
+        ):
+            with self.subTest(command=argv[0]):
+                code, _, err = self._main(*argv)
+                self.assertEqual(code, 1, err)
+                self.assertIn("starts with a list index", err)
+                self.assertIn("pilfer open", err)
+                self.assertEqual(listed.read_bytes(), before)
+
     def test_top_level_names_must_be_identifiers(self) -> None:
         with self.assertRaises(PilferError):
             set_keys(self.vault, {"['a.b']": "v"}, str(self.password))
@@ -536,6 +565,13 @@ class TestUpdateHardening(FindKeysBase):
         original = sys.stdin
         sys.stdin = io.TextIOWrapper(io.BytesIO(data))
         self.addCleanup(setattr, sys, "stdin", original)
+
+    def test_update_is_not_blocked_by_a_vaulted_non_yaml_file(self) -> None:
+        TestFindKeysHardening._non_yaml_vaults(self)
+        self._stdin(b"changed\n")
+        code, _, err = self._main("update", "-p", str(self.password), "tail")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self._plain()["tail"], "changed")
 
     def test_file_that_failed_is_not_reported_as_not_found(self) -> None:
         other = self.directory / "other.yml"

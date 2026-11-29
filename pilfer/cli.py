@@ -144,12 +144,6 @@ _SKIP_FILE_EXTENSIONS = frozenset(
     }
 )
 
-# Leading bytes read to ask "does this file start as a vault?" (a session entry).
-# strip_leading_vault_noise skips any amount of leading
-# whitespace, so the read must be generous or whitespace would hide a
-# $ANSIBLE_VAULT header.
-_HEADER_READ_BYTES = 4096
-
 
 def _session_is_open() -> bool:
     return Path(temp_vault_file_list_path).is_file()
@@ -1709,6 +1703,15 @@ def rekey_vault_files(
             "--rotate-password-file refused: the targets are not encrypted with the "
             "password in --old-vault-password-file."
         )
+    # Before the dry run returns, like the checks above, so a dry run never
+    # passes a rotation the real run refuses.
+    if rotate_password_file and scan.nested_skipped:
+        raise PilferError(
+            "--rotate-password-file refused: nested git checkout(s) were skipped "
+            f"({len(scan.nested_skipped)}). Rekey those trees first or omit "
+            "--rotate-password-file so the live password file is not rotated "
+            "while nested vault ciphertext remains on the old password."
+        )
 
     to_write = [p for p in plan if p[3] == "needs_rekey"]
     already = [p for p in plan if p[3] == "already_new"]
@@ -1729,14 +1732,6 @@ def rekey_vault_files(
             )
         print("Dry run only - no files written.")
         return 0
-
-    if rotate_password_file and scan.nested_skipped:
-        raise PilferError(
-            "--rotate-password-file refused: nested git checkout(s) were skipped "
-            f"({len(scan.nested_skipped)}). Rekey those trees first or omit "
-            "--rotate-password-file so the live password file is not rotated "
-            "while nested vault ciphertext remains on the old password."
-        )
 
     if not to_write:
         print("ℹ️  All targets already decrypt with the new password; nothing to rewrite.")

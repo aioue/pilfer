@@ -1652,6 +1652,20 @@ class TestInlineVault(ProjectDirTest):
         # No leftover plaintext after the vault block from a truncated close
         self.assertNotIn("\nline3\n", opened.split("cert_body:")[0])
 
+    def test_key_starting_with_dash_closes_after_edit(self):
+        # "-foo" is a legal key, not a list item; close used to strip its dash
+        # and refuse forever once the file changed.
+        self._write_vars_file(("-foo", b"secret"))
+        self.assertEqual(self._run("open").returncode, 0)
+        with open("group_vars.yml") as f:
+            text = f.read()
+        with open("group_vars.yml", "w") as f:
+            f.write(text.replace("plain_key: visible", "plain_key: changed"))
+        closed = self._run("close")
+        self.assertEqual(closed.returncode, 0, closed.stderr + closed.stdout)
+        with open("group_vars.yml", "rb") as f:
+            self.assertNotIn(b"# pilfer:vault:", f.read())
+
     def test_marker_moved_to_wrong_key_fails(self):
         self._write_vars_file(
             ("db_password", b"pass-one"),
@@ -2272,19 +2286,23 @@ class TestAllowRemovalsAndRekey(ProjectDirTest):
             f.write("gitdir: ../.git\n")
         with open(os.path.join("nested", "nested.yml"), "wb") as f:
             f.write(self.vault.encrypt(b"nested: 1\n"))
-        result = self.run_pilfer(
-            "rekey",
-            "--old-vault-password-file",
-            "vault_pass",
-            "--new-vault-password-file",
-            "vault_pass_new",
-            "--yes",
-            "--rotate-password-file",
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("nested git", (result.stderr + result.stdout).lower())
-        self.assertTrue(os.path.exists("vault_pass"))
-        self.assertFalse(os.path.exists("vault_pass_old"))
+        # The dry run must refuse too, not promise a rotation the real run refuses.
+        for extra in (["--dry-run"], []):
+            with self.subTest(extra=extra):
+                result = self.run_pilfer(
+                    "rekey",
+                    "--old-vault-password-file",
+                    "vault_pass",
+                    "--new-vault-password-file",
+                    "vault_pass_new",
+                    "--yes",
+                    "--rotate-password-file",
+                    *extra,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("nested git", (result.stderr + result.stdout).lower())
+                self.assertTrue(os.path.exists("vault_pass"))
+                self.assertFalse(os.path.exists("vault_pass_old"))
 
     def test_denylisted_extension_still_detects_orphan_markers(self):
         """Marker orphans renamed to denylisted extensions must still block open."""

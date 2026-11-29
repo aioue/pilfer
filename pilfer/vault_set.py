@@ -52,13 +52,20 @@ from pilfer.cli import (
 from pilfer.inline import (
     _compose,
     _compose_as_ansible,
+    _yaml_double_quoted,
     block_newline,
     find_inline_vault_spans,
     format_encrypted_block,
     is_whole_file_vault,
     normalize_whole_file_vault,
 )
-from pilfer.key_paths import IDENTIFIER_RE, parse_key_path, render_key_path, walk_keys
+from pilfer.key_paths import (
+    _MERGE_TAG,
+    IDENTIFIER_RE,
+    parse_key_path,
+    render_key_path,
+    walk_keys,
+)
 from pilfer.publish import locked_by_path, publish_vault
 from pilfer.vault_secrets import (
     RoundTripError,
@@ -151,15 +158,17 @@ def set_keys(
         raise PilferError(str(exc)) from None
     except OSError as exc:
         # Callers in scripts catch PilferError; an unreadable password file or an
-        # unwritable directory must not escape as a bare PermissionError. Name the
-        # file and the OS reason only. A failed write on a descriptor has no filename.
-        if not exc.strerror:
-            detail = str(exc)
-        elif exc.filename is None:
-            detail = f"{exc.strerror} while writing {path}"
-        else:
-            detail = f"{exc.strerror}: {exc.filename}"
-        raise PilferError(detail) from None
+        # unwritable directory must not escape as a bare PermissionError.
+        raise PilferError(_os_error_detail(exc, path)) from None
+
+
+def _os_error_detail(exc: OSError, path: Path) -> str:
+    """Name the file and the OS reason only. A failed write on a descriptor has no filename."""
+    if not exc.strerror:
+        return str(exc)
+    if exc.filename is None:
+        return f"{exc.strerror} while writing {path}"
+    return f"{exc.strerror}: {exc.filename}"
 
 
 # A key can be any length, and a refusal quotes it. Clip what is shown.
@@ -392,8 +401,7 @@ _SHARED_MESSAGE = (
 def _has_merge_key(node) -> bool:
     """True if a mapping node has a `<<` merge key: a key missing from its own pairs may come from it."""
     return isinstance(node, yaml.MappingNode) and any(
-        isinstance(key, yaml.ScalarNode) and key.tag == "tag:yaml.org,2002:merge"
-        for key, _ in node.value
+        isinstance(key, yaml.ScalarNode) and key.tag == _MERGE_TAG for key, _ in node.value
     )
 
 
@@ -552,8 +560,9 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         unsafe = unsafe or (tagged and stays)
     if node is not None and _value_at(old, loaded_path) == value and tagged == unsafe:
         return text, "unchanged"
-    # json.dumps gives a double-quoted scalar, so YAML 1.1 does not coerce yes/no/numbers.
-    rendered = json.dumps(value, ensure_ascii=False)
+    # A double-quoted scalar, so YAML 1.1 does not coerce yes/no/numbers; non-printable
+    # characters are escaped, the same rendering pilfer open uses.
+    rendered = _yaml_double_quoted(value)
     if unsafe:
         rendered = f"{UNSAFE_TAG} {rendered}"
     if node is not None:
@@ -588,9 +597,8 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         )
         action = "added"
 
-    # The quoted form cannot carry everything: U+0085 (NEL) is a YAML 1.1 line break and
-    # folds to a space, and noncharacters such as U+FFFE fail the YAML reader. Refuse
-    # rather than store a different secret.
+    # Reload and compare: if the edit does not read back as exactly the intended
+    # data, refuse rather than store a different secret.
     try:
         new = _load(new_text)
     except Exception:
@@ -630,7 +638,7 @@ def update_inline_value(
     try:
         return _update_inline(path, keypath, value, vault, check_only)
     except OSError as exc:
-        raise PilferError(f"{exc.strerror}: {exc.filename or path}") from None
+        raise PilferError(_os_error_detail(exc, path)) from None
 
 
 def _check_value(key: str, value: str) -> None:
@@ -730,7 +738,7 @@ def read_value(key: str) -> str:
         # Nothing piped (</dev/null, cron, a closed pipe): say how to give one.
         raise PilferError(
             f"no value for {_clip(key)}: stdin is not a terminal and is empty. "
-            "Pipe the value on stdin or pass it as VALUE"
+            "Pipe the value on stdin"
         )
     if len(data) > MAX_STDIN_VALUE_BYTES:
         raise PilferError(f"value for {_clip(key)} on stdin is over {MAX_STDIN_VALUE_BYTES} bytes")

@@ -33,6 +33,8 @@ _HEX_LINE = re.compile(rb"^[ \t]*[0-9a-fA-F]+\s*$")
 # The first class excludes space and tab so it cannot overlap the indent before
 # it: with `[ \t]*[^:\n#]` a long whitespace line backtracked quadratically.
 _VAULT_TAG_LINE = re.compile(rb"^(?P<prefix>[ \t]*[^ \t:\n#][^:\n]*:\s*)!vault\s*\|\s*\r?\n$")
+# The "- " (or "- - ") list indicators in front of a key in a stored line prefix.
+_LIST_ITEM_DASH = re.compile(r"^(?:-[ \t]+)+")
 
 UTF8_BOM = b"\xef\xbb\xbf"
 VAULT_HEADER_PREFIX = b"$ANSIBLE_VAULT;"
@@ -845,8 +847,10 @@ def recrypt_inline_content(
         record = records[span_id]
 
         stored_name = var_name_from_prefix(record["line_prefix"])
-        # A list item's prefix is "- key: "; the YAML key is just "key".
-        if marked.key_text != stored_name.removeprefix("-").strip():
+        # A list item's prefix is "- key: "; the YAML key is just "key". Strip
+        # only a dash followed by whitespace: "-foo" is itself a legal key, and
+        # stripping its dash made close refuse it forever.
+        if marked.key_text != _LIST_ITEM_DASH.sub("", stored_name):
             raise ValueError(
                 f"Marker # pilfer:vault:{span_id} is on key {marked.key_text!r} "
                 f"but was opened as {stored_name!r}. Move the marker back to "

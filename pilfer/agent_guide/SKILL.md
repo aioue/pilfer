@@ -50,7 +50,7 @@ openssl rand -base64 32 | pilfer set group_vars/all/vault.yml db_password
 
 `update` replaces only a single (scalar) value; a mapping or list is refused. `set` and `update` refuse a key path that touches a YAML anchor, alias or `<<` merge, in whole-file vaults and inline `!vault` files alike; edit those in a `pilfer open` session, which you must not run, so tell the user.
 
-Key paths use Jinja syntax: `db_password`, `a.b.c`, `users[0].password`, `a['dotted.key']`.
+Key paths use Jinja syntax: `db_password`, `a.b.c`, `users[0].password`, `a['dotted.key']`. `find-keys` can print a path starting with `[N]` for a file whose top level is a list; `set` and `update` refuse those (tell the user to edit it in a `pilfer open` session).
 
 `update` errors:
 

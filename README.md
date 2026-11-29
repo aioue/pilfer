@@ -178,7 +178,7 @@ Use `pilfer set` to add or replace a key in a whole-file vault without opening a
 pilfer set secrets.yml db_password
 ```
 
-KEY can be a nested path in Jinja syntax: `aws.prod.secret_key`, `users[0].password` or `aws['key.with.dots']`. Pilfer creates missing mappings along the path. It refuses a path whose parent is not a mapping, or whose list index is out of range. `find-keys` and `update` print and accept the same syntax.
+KEY can be a nested path in Jinja syntax: `aws.prod.secret_key`, `users[0].password` or `aws['key.with.dots']`. Pilfer creates missing mappings along the path. It refuses a path whose parent is not a mapping, or whose list index is out of range. `find-keys` can print a path that starts with `[N]` for a file whose top level is a list; `set` and `update` refuse those, so edit that file in a `pilfer open` session.
 
 Pilfer prompts for the value without echoing it. You can also pipe a value in:
 
@@ -224,7 +224,7 @@ When the new value equals the stored one, `set` and `update` print `unchanged KE
 Pilfer does not wait for input it cannot get. With no terminal, any command that would have to ask stops at once with an error that names the alternative:
 
 - `-J` or `--vault-id LABEL@prompt`: use `-p FILE` or `--vault-id LABEL@FILE`. A password is never read from piped input, so a value piped to `set` or `update` cannot be taken for one.
-- `set` or `update` with no VALUE and nothing on stdin: pipe the value in, or pass it as the last argument.
+- `set` or `update` with no VALUE and nothing on stdin: pipe the value in.
 - `rekey` without `--yes`: the `REKEY` confirmation needs a terminal. `--new-vault-id prompt` and `--old-vault-id LABEL@prompt` need one too.
 
 Behaviour at a terminal is unchanged. Piping a value to `set` while typing the password at the terminal still works.

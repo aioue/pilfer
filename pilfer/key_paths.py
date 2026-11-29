@@ -6,7 +6,9 @@ A path is a list of segments: a str for a mapping key, an int for a list index.
 Top-level variable names are identifiers, so the first segment never needs
 quoting to hold a dot. Anything else (a dot, a dash, a space) is written as a
 quoted subscript, which is also what render_key_path prints, so a path that
-find-keys shows can be pasted into update or set.
+find-keys shows can be pasted into update or set. The exception is a path that
+starts with `[N]`, which find-keys prints for a file whose top level is a list:
+set and update refuse it.
 
 Error messages never quote the text they reject: the key slot is where a
 pasted secret tends to land.
@@ -67,10 +69,11 @@ def parse_key_path(text: str) -> list[PathSegment]:
             path.append(name)
         else:
             raise PilferError(_BAD_PATH)
-    if not path:
-        raise PilferError(_BAD_PATH)
     if isinstance(path[0], int):
-        raise PilferError("refusing key; a path starts with a name")
+        raise PilferError(
+            "refusing key; a path that starts with a list index names a value in a file whose "
+            "top level is a list; edit that file in a pilfer open session"
+        )
     return path
 
 
@@ -120,7 +123,6 @@ class KeyNode:
     """One mapping key in a composed YAML document, with its value node."""
 
     path: list[PathSegment]
-    key: str
     key_node: yaml.Node
     value_node: yaml.Node
 
@@ -128,7 +130,7 @@ class KeyNode:
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
-def walk_keys(root: yaml.Node | None, path: list[PathSegment] | None = None) -> Iterator[KeyNode]:
+def walk_keys(root: yaml.Node | None) -> Iterator[KeyNode]:
     """Every mapping key under root, with its path. Nothing is constructed, so no value is read.
 
     Non-scalar keys and `<<` merge keys are skipped: a key a merge supplies is
@@ -151,10 +153,10 @@ def walk_keys(root: yaml.Node | None, path: list[PathSegment] | None = None) -> 
             for key, value in node.value:
                 if isinstance(key, yaml.ScalarNode) and key.tag != _MERGE_TAG:
                     child = [*here, key.value]
-                    yield KeyNode(child, key.value, key, value)
+                    yield KeyNode(child, key, value)
                     yield from visit(value, child)
         elif isinstance(node, yaml.SequenceNode):
             for index, item in enumerate(node.value):
                 yield from visit(item, [*here, index])
 
-    yield from visit(root, path or [])
+    yield from visit(root, [])

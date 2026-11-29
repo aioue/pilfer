@@ -137,7 +137,10 @@ def _closed_hits(path: str, kind: str, vault: _LazyVault) -> list[KeyHit]:
                     f"(file uses vault id '{safe_text(label)}')"
                 ) from None
             raise PilferError("could not decrypt with this vault password") from None
-        _, documents = _compose(plaintext, ansible_fallback=True)
+        try:
+            _, documents = _compose(plaintext, ansible_fallback=True)
+        except OpenedFileError:
+            return []  # a vaulted non-YAML file (conf, template, binary) holds no keys
         return [KeyHit(path, found.path, "file", False, label) for found in _found_keys(documents)]
     _, documents = _compose(data, ansible_fallback=True)
     return [

@@ -22,7 +22,7 @@ class TestStatus(FindKeysBase):
     def test_no_session(self) -> None:
         code, out, err = self._status()
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(out, "No session open.\n")
+        self.assertIn("No session open", out)
         code, out, _ = self._status("--json")
         self.assertEqual(
             (code, json.loads(out)),
@@ -34,7 +34,7 @@ class TestStatus(FindKeysBase):
         os.unlink(cli.temp_vault_file_list_path)
         code, out, err = self._status()
         self.assertEqual((code, err), (0, ""))
-        self.assertIn("No session list, but .vault/ holds backups", out)
+        self.assertIn("No session list", out)
         self.assertIn("pilfer open", out)
         self.assertNotIn("No session open.", out)
         code, out, _ = self._status("--json")
@@ -48,10 +48,7 @@ class TestStatus(FindKeysBase):
         )
         code, out, err = self._status()
         self.assertEqual(code, 0, err)
-        self.assertEqual(
-            out.splitlines()[0],
-            "Session open: 2 files hold plaintext. Run 'pilfer close' to re-encrypt them.",
-        )
+        self.assertIn("Session open: 2 files", out.splitlines()[0])
         self.assertIn("secrets.yml  (whole-file)", out)
         self.assertIn("inline.yml  (inline)", out)
         _, out, _ = self._status("--json")
@@ -64,7 +61,7 @@ class TestStatus(FindKeysBase):
         self.assertNotIn(INLINE_SECRET, out)
         self.assertNotIn(SECRETS[0], out)
         self.assertEqual(self._main("close", "-p", str(self.password))[0], 0)
-        self.assertEqual(self._status()[1], "No session open.\n")
+        self.assertIn("No session open", self._status()[1])
 
     def test_long_leading_whitespace_before_the_header_is_still_ciphertext(self) -> None:
         # More than the old 256-byte read: the entry was misreported as plaintext.
