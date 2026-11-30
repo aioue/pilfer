@@ -76,7 +76,7 @@ When the command reads the value from an environment variable, set it from the p
 pilfer get db_password | { IFS= read -r -d '' DB_PASSWORD; export DB_PASSWORD; ./deploy.sh; }
 ```
 
-Join these with `;`, not `&&`: `read` returns 1 at the end of input even when it read the value.
+Join these with `;`, not `&&`: `read` returns 1 at the end of input even when it read the value. `read -d` needs bash or zsh; in plain `sh`, run the line with `bash -c`.
 
 - Never pass `--show`, never redirect it to a file, never put it in a command-line argument or `$(...)`, never `export` it in your own shell, and never pipe it into anything that prints it (`cat`, `echo`, `tee`, `head`, a pager) or into your own output.
 - Never use it to "check" a value. To see whether a key exists, use `find-keys`.
