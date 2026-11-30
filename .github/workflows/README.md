@@ -12,6 +12,7 @@ Fast, essential testing on every push and pull request.
 - Ruff lint (`requirements-dev.txt` pin)
 - Unified test suite
 - Standalone `pilfer.py --version` check
+- On pull requests, a separate `Agent guide reminder` job warns (never fails) when `pilfer/*.py` changed and `pilfer/agent_guide/SKILL.md` did not; see [`AGENTS.md`](../../AGENTS.md)
 
 ### `test.yml` - Comprehensive Test Suite
 

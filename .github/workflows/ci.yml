@@ -46,3 +46,31 @@ jobs:
 
       - name: Test standalone script
         run: python pilfer.py --version
+
+  guide-reminder:
+    # A code change can make pilfer/agent_guide/SKILL.md untrue, and no test can
+    # tell: the guide is prose that agents follow. This only prompts a check
+    # (see AGENTS.md); it never fails, because most code changes need no guide
+    # change.
+    name: Agent guide reminder
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          # A pull request is checked out as its merge commit, whose first
+          # parent is the base branch: depth 2 is enough to diff against it.
+          fetch-depth: 2
+
+      - name: Warn when code changed and the guide did not
+        run: |
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if grep -qx 'pilfer/agent_guide/SKILL.md' <<<"$changed"; then
+            echo "The agent guide changed in this pull request."
+          elif grep -qE '^pilfer/[^/]+\.py$' <<<"$changed"; then
+            echo "::warning file=pilfer/agent_guide/SKILL.md::pilfer/*.py changed and the agent guide did not. Check that the guide is still true (AGENTS.md)."
+          else
+            echo "No pilfer/*.py change."
+          fi
