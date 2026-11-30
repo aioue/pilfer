@@ -151,7 +151,7 @@ def _session_is_open() -> bool:
 
 def _backup_dir_for(vaulted_file_path: str) -> str:
     parts = Path(vaulted_file_path).parts
-    if parts and (parts[0] == os.sep or (len(parts[0]) == 2 and parts[0][1] == ":")):
+    if parts and parts[0] == os.sep:
         parts = parts[1:]
     return os.path.join(temp_hidden_encrypted_copies_directory_path, *parts)
 
@@ -655,7 +655,7 @@ def scan_project(include_encrypted_vars: bool = False, announce_skips: bool = Tr
                 continue
             if not data:
                 continue
-            marker_found = marker in data and marker_capable
+            marker_found = marker_capable and marker in data
             if marker_found:
                 result.marker_files.append(file_path)
             if len(data) > MAX_READ_BYTES and not denylisted:
@@ -930,14 +930,6 @@ def _warn_unused_sources(vault: SourceVault, what: str) -> None:
         )
 
 
-def _holds_plaintext(path: str, plaintext: bytes) -> bool:
-    """True if path now holds plaintext, so its replace landed. Never follows a symlink."""
-    try:
-        return _read_no_follow(path, path) == plaintext
-    except PilferError:
-        return False
-
-
 def _publish_opened(
     vaulted_file_path: str, kind: str, plaintext: bytes, original: bytes, backups: dict
 ) -> None:
@@ -967,7 +959,7 @@ def _publish_opened(
         _write_open_sidecar(vaulted_file_path, kind)
         write_atomic(vaulted_file_path, plaintext, expected=original, action="open")
     except BaseException:
-        if not _holds_plaintext(vaulted_file_path, plaintext):
+        if not _still_holds(vaulted_file_path, plaintext, "vault file"):
             for path in written:
                 _remove_file(path)
         raise
@@ -1073,7 +1065,7 @@ def decrypt_vault_files(vault_password_file_path=None, *, vault: VaultLib | None
                 _decrypt_whole_file(path, vault, cwd)
             succeeded.append(entry)
         except Exception as e:
-            print(f"Failed to decrypt {safe_text(path)}: {safe_multiline(str(e))}")
+            print(f"Failed to decrypt {safe_text(path)}: {safe_multiline(str(e))}", file=sys.stderr)
             failed.append(path)
 
     if failed and not succeeded:
@@ -1352,7 +1344,7 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
                         "and run 'pilfer close' again, or run 'pilfer close --confirm-delete' "
                         "to drop it from the session"
                     )
-                print(f"Dropped deleted file from the session: {path}")
+                print(f"Dropped deleted file from the session: {safe_text(path)}")
             elif _recrypt_whole_file(path, vault, cwd, restore):
                 modified_count += 1
             # Persist session removal before deleting backups so a crash mid-close
@@ -1760,7 +1752,7 @@ def rekey_vault_files(
             succeeded.append(path)
             print(f"✅  Re-keyed {safe_text(path)}")
         except Exception as exc:
-            print(f"Failed to rekey {safe_text(path)}: {safe_multiline(str(exc))}")
+            print(f"Failed to rekey {safe_text(path)}: {safe_multiline(str(exc))}", file=sys.stderr)
             failed.append(path)
 
     if failed:
@@ -1808,37 +1800,55 @@ def _rotate_password_file(old_path: str, new_path: str) -> None:
     backup = f"{old_path}_old"
     new_contents = _read_no_follow(new_path, "new password file")
     old_contents = _read_no_follow(old_path, "old password file")
-    # O_EXCL so a dangling symlink at the backup path is not created through.
-    backup_fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     try:
-        with os.fdopen(backup_fd, "wb") as handle:
-            handle.write(old_contents)
-            handle.flush()
-            os.fsync(handle.fileno())
-        # Replace, never rename the live file away first: that left Ansible
-        # with no password file if the process was cancelled in between.
-        write_atomic(old_path, new_contents)
-    finally:
-        if _still_holds(old_path, old_contents):
-            # The live file still holds the old password; the backup is a spare
-            # copy. Not _remove_file: its warning would print a password-file
-            # path, which CodeQL reports as logging sensitive data.
-            try:
-                os.remove(backup)
-            except OSError:
-                pass
+        # O_EXCL so a dangling symlink at the backup path is not created through.
+        backup_fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(backup_fd, "wb") as handle:
+                handle.write(old_contents)
+                handle.flush()
+                os.fsync(handle.fileno())
+            # Replace, never rename the live file away first: that left Ansible
+            # with no password file if the process was cancelled in between.
+            write_atomic(old_path, new_contents)
+        finally:
+            if _still_holds(old_path, old_contents, "password file"):
+                # The live file still holds the old password; the backup is a spare
+                # copy. Not _remove_file: its warning would print a password-file
+                # path, which CodeQL reports as logging sensitive data.
+                try:
+                    os.remove(backup)
+                except OSError:
+                    pass
+    except OSError as exc:
+        # The tree is already re-keyed, so say how to recover. Only strerror: str(exc)
+        # would print the password-file path (see _log_vault_password_file_rotated).
+        if _still_holds(old_path, old_contents, "password file"):
+            raise PilferError(
+                "The files were re-keyed to the new password, but the vault password file "
+                f"was not rotated (it still holds the old password): {exc.strerror}. "
+                "Re-run the same rekey command to retry the rotation."
+            ) from None
+        # write_atomic's directory fsync failed after os.replace: the new password
+        # is live and the kept _old backup would make a re-run refuse.
+        raise PilferError(
+            "The files were re-keyed and the vault password file now holds the new "
+            f"password, but syncing it to disk failed: {exc.strerror}. The old password "
+            "is in the _old backup beside it."
+        ) from None
 
 
-def _still_holds(path: str, contents: bytes) -> bool:
-    """True only when path is readable and holds contents.
+def _still_holds(path: str, contents: bytes, what: str) -> bool:
+    """True only when path is readable and holds contents. Never follows a symlink.
 
     Decided by content, not by whether write_atomic returned: ctrl-c in its
-    directory fsync arrives after os.replace, with the new password already
-    live and the backup the only copy of the old one. A read error keeps the
+    directory fsync arrives after os.replace, so the replace may have landed
+    (the new password already live, the backup the only copy of the old one)
+    even though the call raised. A read error counts as "no" and keeps the
     backup too.
     """
     try:
-        return _read_no_follow(path, "password file") == contents
+        return _read_no_follow(path, what) == contents
     except PilferError:
         return False
 
@@ -1846,9 +1856,14 @@ def _still_holds(path: str, contents: bytes) -> bool:
 def _read_no_follow(path: str, what: str, limit: int | None = None) -> bytes:
     """Read a file without following a symlink, up to limit bytes."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        # O_NONBLOCK: opening a FIFO read-only would otherwise block until a
+        # writer appears. It has no effect on a regular file.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as exc:
         raise PilferError(f"could not read {what}: {exc.strerror}") from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise PilferError(f"could not read {what}: not a regular file")
     with os.fdopen(fd, "rb") as handle:
         return handle.read() if limit is None else handle.read(limit)
 

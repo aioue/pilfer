@@ -1072,7 +1072,7 @@ class TestReviewFollowups(VaultSetBase):
         (self.directory / "old-pass_old").symlink_to(outside)
         # rekey refuses this before rewriting anything (_check_rotation_targets);
         # here the write itself must not follow the link: O_EXCL | O_NOFOLLOW.
-        with self.assertRaises(FileExistsError):
+        with self.assertRaises(PilferError):
             _rotate_password_file(str(old), str(new))
         self.assertEqual(outside.read_text(encoding="utf-8"), "keep")
         self.assertEqual(old.read_text(encoding="utf-8").strip(), "old-secret")
@@ -1098,11 +1098,48 @@ class TestReviewFollowups(VaultSetBase):
         new = self._password_file("new-pass", "new-secret")
         with (
             mock.patch.object(cli, "write_atomic", side_effect=OSError(28, "No space left")),
-            self.assertRaises(OSError),
+            self.assertRaises(PilferError) as caught,
         ):
             cli._rotate_password_file(str(old), str(new))
+        self.assertNotIn("old-pass", str(caught.exception))
         self.assertEqual(old.read_text(encoding="utf-8").strip(), "old-secret")
         self.assertFalse((self.directory / "old-pass_old").exists())
+
+    def test_password_rotate_fsync_failure_after_the_replace_says_it_rotated(self) -> None:
+        # The directory fsync fails after os.replace: the new password is live,
+        # so the message must not claim the file still holds the old one.
+        from pilfer import cli
+
+        old = self._password_file("old-pass", "old-secret")
+        new = self._password_file("new-pass", "new-secret")
+        real = cli.write_atomic
+
+        def replace_then_fail(path, data, **kwargs):
+            real(path, data, **kwargs)
+            raise OSError(5, "Input/output error")
+
+        with (
+            mock.patch.object(cli, "write_atomic", replace_then_fail),
+            self.assertRaises(PilferError) as caught,
+        ):
+            cli._rotate_password_file(str(old), str(new))
+        self.assertIn("now holds the new password", str(caught.exception))
+        self.assertNotIn("old-pass", str(caught.exception))
+        self.assertEqual(old.read_text(encoding="utf-8").strip(), "new-secret")
+        self.assertEqual(
+            (self.directory / "old-pass_old").read_text(encoding="utf-8").strip(), "old-secret"
+        )
+
+    def test_read_no_follow_refuses_a_fifo_without_blocking(self) -> None:
+        # A FIFO planted as a backup or hash must fail the read, not hang it.
+        from pilfer import cli
+
+        fifo = self.directory / "planted"
+        os.mkfifo(fifo)
+        self._guard()
+        with self.assertRaisesRegex(PilferError, "not a regular file"):
+            cli._read_no_follow(str(fifo), "backup")
+        fifo.unlink()
 
     def test_password_rotate_interrupted_after_the_replace_keeps_the_backup(self) -> None:
         # ctrl-c in write_atomic's directory fsync arrives after os.replace: the

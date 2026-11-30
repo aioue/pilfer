@@ -428,6 +428,58 @@ class TestRekeySources(ProjectTest):
         for name, data in before.items():
             self.assertEqual((self.dir / name).read_bytes(), data)
 
+    def test_rotation_failure_says_the_tree_is_rekeyed_and_a_rerun_finishes(self):
+        # ENOSPC while installing the new password file, after every target is
+        # re-keyed: the error must say so and how to retry, without printing the
+        # password-file path, and a second run must complete the rotation.
+        wrapper = textwrap.dedent(
+            f"""
+            import errno, sys
+            from unittest import mock
+            sys.path.insert(0, {str(PILFER_SCRIPT.parent)!r})
+            from pilfer import cli
+            real = cli.write_atomic
+            def failing(path, *args, **kwargs):
+                if str(path).endswith("old-pass"):
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return real(path, *args, **kwargs)
+            with mock.patch.object(cli, "write_atomic", failing):
+                sys.exit(cli.main(sys.argv[1:]))
+            """
+        )
+        args = [
+            "rekey",
+            "--old-vault-password-file",
+            "old-pass",
+            "--new-vault-password-file",
+            "new-pass",
+            "--rotate-password-file",
+            "--yes",
+        ]
+        result = subprocess.run(
+            [sys.executable, "-c", wrapper, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=self.dir,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("re-keyed to the new password", result.stderr)
+        self.assertIn("Re-run the same rekey command", result.stderr)
+        self.assertNotIn("old-pass", result.stderr)
+        self.assertEqual(self.old.read_text().strip(), "old-password")
+        self.assertFalse((self.dir / "old-pass_old").exists())
+        self.assertTrue((self.dir / "plain.yml").read_bytes().startswith(b"$ANSIBLE_VAULT"))
+        self.assertEqual(
+            only("new-password").decrypt((self.dir / "plain.yml").read_bytes()), b"a: 1\n"
+        )
+
+        self.ok(self.pilfer(*args))
+        self.assertEqual(self.old.read_text().strip(), "new-password")
+        self.assertEqual((self.dir / "old-pass_old").read_text().strip(), "old-password")
+
     def test_rotation_still_works_with_plain_files(self):
         self.ok(self.rekey("--new-vault-password-file", "new-pass", "--rotate-password-file"))
         self.assertEqual(self.old.read_text().strip(), "new-password")
