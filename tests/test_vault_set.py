@@ -1465,5 +1465,73 @@ class TestLockFileRemoval(VaultSetBase):
             pass
 
 
+class TestReviewedSetBugs(VaultSetBase):
+    def _run(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(PILFER_SCRIPT), *args],
+            capture_output=True,
+            check=False,
+            cwd=self.directory,
+            input=b"",
+        )
+
+    def test_set_adds_a_key_to_a_document_start_only_plaintext(self) -> None:
+        # A fresh vault holds "---"; composing it gives an empty null scalar, not no node.
+        for text in ("---\n", "---\n# my secrets\n"):
+            with self.subTest(text=text):
+                vault = self._encrypt(text, name="fresh.yml")
+                self.assertEqual(self._set("db_password", "VALUE", vault), "added")
+                plain = self._view(vault)
+                self.assertTrue(plain.startswith(text))
+                self.assertEqual(yaml.safe_load(plain), {"db_password": "VALUE"})
+
+    def test_set_still_refuses_a_literal_null_plaintext(self) -> None:
+        vault = self._encrypt("null\n", name="null.yml")
+        before = vault.read_bytes()
+        with self.assertRaises(PilferError):
+            self._set("db_password", "VALUE", vault)
+        self._assert_untouched(vault, before)
+
+    def test_set_merge_key_segment_is_refused_without_printing_plaintext(self) -> None:
+        text = "base: &b\n  user: x\nprod: {<<: *b, password: SUPERSECRETVALUE}\n"
+        vault = self._encrypt(text, name="merge.yml")
+        before = vault.read_bytes()
+        result = self._run("set", "-p", str(self.password), str(vault), "prod['<<']", "x")
+        self.assertNotEqual(result.returncode, 0)
+        combined = result.stdout + result.stderr
+        self.assertNotIn(b"SUPERSECRETVALUE", combined)
+        self.assertIn(b"anchor, alias or << merge", combined)
+        self._assert_untouched(vault, before)
+
+    def test_attached_short_option_value_is_refused_without_echo(self) -> None:
+        for command in (
+            ["set", str(self.vault), "target"],
+            ["update", "--file", str(self.vault), "target"],
+        ):
+            for secret in ("-hunter2SECRET", "-pa55wordSECRET", "-Jsecretvalue"):
+                with self.subTest(command=command[0], secret=secret):
+                    result = self._run(*command, secret)
+                    self.assertEqual(result.returncode, 2)
+                    combined = result.stdout + result.stderr
+                    self.assertIn(b"put -- before a value that starts with -", combined)
+                    self.assertNotIn(secret[2:].encode(), combined)
+                    self._assert_untouched()
+
+    def test_attached_short_option_hint_survives_valid_forms(self) -> None:
+        result = self._run(
+            "set", "-p", str(self.password), str(self.vault), "target", "--", "-hunter2"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(self._view(), _expected_target("-hunter2"))
+        # Separate-word option still parses; a negative number is a positional as before.
+        result = self._run("set", "-p", str(self.password), str(self.vault), "target", "-12345")
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self.assertEqual(self._view(), _expected_target("-12345"))
+        result = self._run(
+            "update", "--file", str(self.vault), "-p", str(self.password), "target", "-1.5"
+        )
+        self.assertNotIn(b"put -- before", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

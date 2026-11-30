@@ -356,7 +356,12 @@ def _locate(root, path: list):
                 matches = [
                     (key, value)
                     for key, value in node.value
-                    if isinstance(key, yaml.ScalarNode) and key.value == segment
+                    if isinstance(key, yaml.ScalarNode)
+                    and key.value == segment
+                    # construct_object on a "<<" key raises a ConstructorError that
+                    # quotes plaintext; leave it unmatched so the caller's merge
+                    # refusal (which names no plaintext) applies.
+                    and key.tag != _MERGE_TAG
                 ]
                 if len(matches) > 1:
                     raise PilferError(
@@ -374,6 +379,8 @@ def _locate(root, path: list):
     finally:
         loader.dispose()
 
+
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 
 # One message for every anchor, alias and << merge refusal.
 _SHARED_MESSAGE = (
@@ -472,6 +479,14 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
     try:
         old = _load(text)
         root = yaml.compose(text, Loader=_SetLoader)
+        # "---" alone (a fresh vault) composes to an empty null scalar, not None;
+        # treat it like an empty document. A literal "null" has a value and still refuses.
+        if (
+            isinstance(root, yaml.ScalarNode)
+            and root.tag == "tag:yaml.org,2002:null"
+            and root.value == ""
+        ):
+            root = None
     except Exception as exc:
         # Editing needs exact marks, so a tab Ansible tolerates still refuses here.
         # Only a scan/parse failure gets this message: an unknown tag, a nested

@@ -10,6 +10,7 @@ import contextlib
 import functools
 import json
 import os
+import re
 import sys
 import textwrap
 
@@ -355,6 +356,31 @@ def _hides_unrecognized_set_value(message: str) -> bool:
         return False
     tokens = message.split(marker, 1)[1].split()
     return any(token.startswith("-") and not token.startswith("--") for token in tokens)
+
+
+def _refuse_attached_short_option(argv: list[str]) -> None:
+    """Exit 2 when a set/update token looks like a short option with an attached argument.
+
+    argparse reads a VALUE such as `-hunter2` as `-h`, and `-pa55word` as `-p a55word`
+    (then warns about a password file named after the secret). Neither error path can be
+    hooked safely, so refuse before parsing, without echoing the token.
+    """
+    if not argv or argv[0] not in ("set", "update"):
+        return
+    for token in argv[1:]:
+        if token == "--":
+            return
+        if (
+            token.startswith("-")
+            and not token.startswith("--")
+            and len(token) > 2
+            and not re.fullmatch(r"-\d+|-\d*\.\d+", token)
+        ):
+            sys.stderr.write(
+                "pilfer: error: put -- before a value that starts with -; "
+                "write options as separate words (for example -p FILE)\n"
+            )
+            raise SystemExit(2)
 
 
 # ansible-vault's own type for --vault-password-file: ~ and $VARS expanded, made
@@ -816,6 +842,7 @@ def main(argv=None):
 def _main(argv=None):
     parser = _build_argument_parser()
     parser._pilfer_argv = list(argv) if argv is not None else sys.argv[1:]  # type: ignore[attr-defined]
+    _refuse_attached_short_option(parser._pilfer_argv)  # type: ignore[attr-defined]
     args = parser.parse_args(argv)
 
     try:
