@@ -367,18 +367,21 @@ class TestSessionSafety(ProjectDirTest):
         )
         self.assertNotEqual(interrupted.returncode, 0, interrupted.stdout)
 
+        # Close visits files in directory order, which differs by filesystem,
+        # so find the one it finished rather than assuming f1.
         with open("vaultedFileList.json") as f:
-            listed = sorted(os.path.basename(e["path"]) for e in json.load(f)["entries"])
-        self.assertEqual(listed, ["f2.yml", "f3.yml"])
-        with open("f1.yml", "rb") as f:
+            listed = {os.path.basename(e["path"]) for e in json.load(f)["entries"]}
+        self.assertEqual(len(listed), 2, listed)
+        (done,) = set(plain) - listed
+        with open(done, "rb") as f:
             self.assertTrue(f.read().startswith(b"$ANSIBLE_VAULT;"))
-        # File 1's backups are gone; files 2 and 3 still have theirs.
+        # The finished file's backups are gone; the other two still have theirs.
         backed_up = {
             os.path.basename(r) for r, _, files in os.walk(".vault") if "encrypted" in files
         }
-        self.assertEqual(backed_up, {"f2.yml", "f3.yml"})
-        self.assertEqual(sorted(n for n in os.listdir(".") if n.startswith("f1")), ["f1.yml"])
-        for name in ("f2.yml", "f3.yml"):
+        self.assertEqual(backed_up, listed)
+        self.assertEqual(sorted(n for n in os.listdir(".") if n.startswith(done)), [done])
+        for name in listed:
             with open(name, "rb") as f:
                 self.assertEqual(f.read(), plain[name])
 
