@@ -691,6 +691,9 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
                 modified_count += 1
             # Persist session removal before deleting backups so a crash mid-close
             # leaves a retryable list (already-closed files are not re-listed).
+            # The save is deliberately per file, not batched: a batched save would
+            # list already-closed files whose backups are already deleted, or leave
+            # stale backups that block the next open. Cost: two fsyncs per file.
             remaining = [e for e in remaining if e["path"] != path]
             write_session(remaining)
             _cleanup_entry_backups(path)
