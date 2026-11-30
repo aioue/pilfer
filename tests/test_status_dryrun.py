@@ -93,6 +93,21 @@ class TestStatus(FindKeysBase):
         self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.startswith("pilfer:"), err)
 
+    def test_session_entry_without_a_path_is_reported_as_damaged(self) -> None:
+        # Valid JSON with a bad entry must name the damaged list, not leak a KeyError.
+        session = {"version": pilfer_session.SESSION_VERSION, "entries": [{"kind": "file"}]}
+        (self.directory / "vaultedFileList.json").write_text(json.dumps(session))
+        code, out, err = self._status()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("is damaged", err)
+        self.assertIn("To recover", err)
+        self.assertNotIn("'path'", err)
+        code, _, err = self._main("close", "-p", str(self.password))
+        self.assertEqual(code, 1)
+        self.assertIn("is damaged", err)
+        self.assertIn("To recover", err)
+        self.assertNotIn("'path'", err)
+
 
 class TestDryRun(FindKeysBase):
     def _snapshot(self):

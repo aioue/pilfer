@@ -169,7 +169,15 @@ def _normalize_entries(data):
     password_sha256 field written by pilfer < 2.31 is ignored: close proves
     the password against a .vault backup instead of storing a hash of it.
     """
-    if isinstance(data, dict) and isinstance(data.get("entries"), list):
+    # Every entry is read by its "path" later; one without it is damaged, not a KeyError.
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get("entries"), list)
+        and all(
+            isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"]
+            for entry in data["entries"]
+        )
+    ):
         return data["entries"]
     raise PilferError(
         f"{temp_vault_file_list_path} was written by an older pilfer or is damaged. "

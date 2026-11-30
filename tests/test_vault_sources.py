@@ -799,6 +799,16 @@ class TestNoTerminal(ProjectTest):
                 self.refused(result, "-p FILE or --vault-id LABEL@FILE")
                 self.assertFalse((self.dir / "vaultedFileList.json").exists())
 
+    def test_ask_vault_pass_from_the_environment_names_the_setting(self):
+        # No -J was typed: the default of -J is the setting, so name the setting.
+        self.write("secret.yml", only("typed").encrypt(b"token: old\n"))
+        self.password_file("pw", "typed")
+        result = self.pilfer("open", "-p", "pw", env={"ANSIBLE_ASK_VAULT_PASS": "1"}, answers=None)
+        self.refused(result, "ask_vault_pass (ansible.cfg or ANSIBLE_ASK_VAULT_PASS)")
+        self.refused(result, "Turn that setting off")
+        self.assertNotIn("-J asks", result.stderr)
+        self.assertFalse((self.dir / "vaultedFileList.json").exists())
+
     def test_set_value_is_never_read_as_the_password(self):
         target = self.write("secret.yml", only("typed").encrypt(b"token: old\n"))
         before = target.read_bytes()

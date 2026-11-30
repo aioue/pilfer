@@ -176,7 +176,15 @@ def require_terminal_if_prompting(sources=None) -> None:
     """
     sources = VaultSources.of(sources)
     flag = _prompt_flag(sources, [*C.DEFAULT_VAULT_IDENTITY_LIST, *sources.vault_ids])
-    if flag:
+    if flag == "-J" and C.DEFAULT_ASK_VAULT_PASS:
+        # -J defaults to the config value, so the setting may be what asked, not a typed flag.
+        if not _can_prompt():
+            raise PilferError(
+                "ask_vault_pass (ansible.cfg or ANSIBLE_ASK_VAULT_PASS) asks for the password "
+                "on a terminal, and there is none here. Turn that setting off, or use "
+                "-p FILE or --vault-id LABEL@FILE."
+            )
+    elif flag:
         require_terminal_for_prompt(flag, "-p FILE or --vault-id LABEL@FILE")
 
 
