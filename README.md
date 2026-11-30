@@ -393,6 +393,8 @@ mkdir -p ~/.agents/skills/pilfer && pilfer agent-guide > ~/.agents/skills/pilfer
 
 Claude Code reads `~/.claude/skills/pilfer/SKILL.md`. Run the command again after upgrading pilfer.
 
+The guide's `paths` frontmatter is read by Claude Code only: it activates the skill once a session works with an Ansible file (`ansible.cfg`, a `.yml` or `.yaml` file, `group_vars/`, `host_vars/`), so the skill is not listed in projects that have none. Other agents ignore the field and list the skill everywhere it is installed.
+
 ## Rotating the vault password
 
 `pilfer close` is **not** password rotation - it refuses a different password than

@@ -1,6 +1,12 @@
 ---
 name: pilfer
 description: Find, read, update, rotate and pipe Ansible Vault secrets (vault.yml and other $ANSIBLE_VAULT files, inline !vault values) in a project that has pilfer installed, without writing plaintext to disk or into your output. Use for any task that touches a vault value - which file holds a key, showing, printing, checking or passing a secret to a command, or changing one. Also use when asked for a password, token or key in an Ansible project, before searching files for it.
+paths:
+  - "**/ansible.cfg"
+  - "**/*.yml"
+  - "**/*.yaml"
+  - "**/group_vars/**"
+  - "**/host_vars/**"
 ---
 
 # pilfer
