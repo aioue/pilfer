@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pilfer"
-version = "3.1.0"
+version = "3.1.1"
 authors = [
     {name = "Tom Paine", email = "github@aioue.net"},
 ]
