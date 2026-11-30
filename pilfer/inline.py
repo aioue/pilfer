@@ -279,7 +279,7 @@ def _json_vault_values(text: str) -> int | None:
     return count
 
 
-def _compose_as_ansible(text: str) -> list[yaml.Node] | None:
+def compose_as_ansible(text: str) -> list[yaml.Node] | None:
     """Every YAML document in text, composed by Ansible's own loader. None if it cannot.
 
     Ansible's loader uses libyaml when it is installed, and libyaml accepts what
@@ -335,7 +335,7 @@ def _count_vault_values(text: str, handled: collections.Counter) -> int:
         return from_json
     remaining = collections.Counter(
         normalize_vault_ciphertext(node.value.encode("utf-8"))
-        for root in _compose_as_ansible(text) or ()
+        for root in compose_as_ansible(text) or ()
         for node in _nodes(root)
         if isinstance(node, yaml.ScalarNode) and node.tag in _VAULT_TAGS
     )
@@ -343,7 +343,7 @@ def _count_vault_values(text: str, handled: collections.Counter) -> int:
     return sum(n for c, n in remaining.items() if n > 0 and c.startswith(VAULT_MAGIC))
 
 
-def _yaml_double_quoted(text: str) -> str:
+def yaml_double_quoted(text: str) -> str:
     """A YAML double-quoted scalar that reads back as exactly text.
 
     json.dumps escapes quotes, backslashes and C0 controls the way YAML does.
@@ -381,7 +381,7 @@ def format_open_value(plaintext: bytes, span: InlineSpan) -> bytes:
         ) from exc
 
     marker = MARKER_PREFIX.encode("utf-8") + str(span.span_id).encode("utf-8")
-    quoted = _yaml_double_quoted(text).encode("utf-8")
+    quoted = yaml_double_quoted(text).encode("utf-8")
     # The block's own line ending, so a CRLF file stays all CRLF once opened.
     return span.line_prefix + quoted + b"  " + marker + block_newline(span.encrypted)
 
@@ -467,7 +467,7 @@ def block_newline(block: bytes) -> bytes:
     return b"\r\n" if b"\r\n" in block else b"\n"
 
 
-def _compose(content: bytes, *, ansible_fallback: bool = False) -> tuple[str, list[yaml.Node]]:
+def compose(content: bytes, *, ansible_fallback: bool = False) -> tuple[str, list[yaml.Node]]:
     """Parse every YAML document in content.
 
     Raises OpenedFileError, whose message never quotes the file: YAML errors
@@ -489,7 +489,7 @@ def _compose(content: bytes, *, ansible_fallback: bool = False) -> tuple[str, li
     except yaml.MarkedYAMLError as exc:
         mark = exc.problem_mark or exc.context_mark
         where = f" (line {mark.line + 1})" if mark is not None else ""
-        ansible_documents = _compose_as_ansible(text)
+        ansible_documents = compose_as_ansible(text)
         if ansible_documents is not None:
             if ansible_fallback:
                 return text, ansible_documents
@@ -517,11 +517,11 @@ def read_marked_values(content: bytes) -> list[MarkedValue]:
     trailing lines of spaces are padding and stay in the file, unless the block
     keeps them (`|+`), when they are part of the value.
 
-    Raises OpenedFileError (see _compose).
+    Raises OpenedFileError (see compose).
     """
     if not MARKER_RE.search(content):
         return []
-    text, documents = _compose(content)
+    text, documents = compose(content)
 
     line_starts = [0] + [i + 1 for i, ch in enumerate(text) if ch == "\n"]
 
@@ -649,9 +649,9 @@ def verify_closed(edited: bytes, closed: bytes, marked: list[MarkedValue], vault
     it, so a splice that goes wrong in a case nobody thought of is refused
     instead of written. Comments are not compared: YAML does not keep them.
     """
-    _edited_text, edited_docs = _compose(edited)
+    _edited_text, edited_docs = compose(edited)
     try:
-        _closed_text, closed_docs = _compose(closed)
+        _closed_text, closed_docs = compose(closed)
     except OpenedFileError:
         raise ValueError("re-encrypted file would not parse as YAML; nothing written") from None
     secret_keys = {m.key_index for m in marked}
@@ -709,7 +709,7 @@ def _secret_in_yaml_scalars(content: bytes, plain_hash: str) -> bool:
     plaintext_still_in_content covers those. A file that does not parse raises
     OpenedFileError: close cannot tell whether the secret is gone, so it stops.
     """
-    _text, documents = _compose(content)
+    _text, documents = compose(content)
     return any(
         isinstance(node, yaml.ScalarNode) and _hash_text_matches(node.value, plain_hash)
         for root in documents

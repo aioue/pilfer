@@ -34,7 +34,8 @@ import _ansible_isolation  # noqa: F401
 import yaml
 from ansible.parsing.vault import VaultLib, VaultSecret
 
-from pilfer import cli as pilfer_cli
+from pilfer import errors as pilfer_errors
+from pilfer import open_close as pilfer_open_close
 
 PASSWORD = "test_password"
 VAULT = VaultLib([("default", VaultSecret(PASSWORD.encode()))])
@@ -261,8 +262,8 @@ def run_case(seed: int) -> tuple[str, str]:
     sink = io.StringIO()
     with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
         try:
-            pilfer_cli.open_vault_files("vault_pass", include_encrypted_vars=True)
-        except pilfer_cli.PilferError as exc:
+            pilfer_open_close.open_vault_files("vault_pass", include_encrypted_vars=True)
+        except pilfer_errors.PilferError as exc:
             with open("vars.yml", encoding="utf-8", newline="") as f:
                 if f.read() != original:
                     return "BUG", f"open refused but changed the file: {exc}"
@@ -338,8 +339,8 @@ def run_case(seed: int) -> tuple[str, str]:
 
     with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
         try:
-            pilfer_cli.recrypt_vault_files("vault_pass")
-        except pilfer_cli.PilferError as exc:
+            pilfer_open_close.recrypt_vault_files("vault_pass")
+        except pilfer_errors.PilferError as exc:
             with open("vars.yml", encoding="utf-8", newline="") as f:
                 if f.read() != text or not os.path.exists("vaultedFileList.json"):
                     return "BUG", f"close refused but changed state: {exc}"
@@ -369,9 +370,9 @@ def run_case(seed: int) -> tuple[str, str]:
 
 def _close(confirm_delete=False):
     try:
-        pilfer_cli.recrypt_vault_files("vault_pass", confirm_delete=confirm_delete)
+        pilfer_open_close.recrypt_vault_files("vault_pass", confirm_delete=confirm_delete)
         return None
-    except pilfer_cli.PilferError as exc:
+    except pilfer_errors.PilferError as exc:
         return exc
 
 
@@ -455,8 +456,8 @@ class TestDuplicateKeyWarning(unittest.TestCase):
         content = f"dup: {secret}\nother: x\ndup: !vault |\n{indented}"
         script = (
             "import _ansible_isolation\n"
-            "from pilfer import cli\n"
-            "cli.scan_project(include_encrypted_vars=True)\n"
+            "from pilfer import scan\n"
+            "scan.scan_project(include_encrypted_vars=True)\n"
         )
         here = os.path.dirname(os.path.abspath(__file__))
         with tempfile.TemporaryDirectory() as directory:

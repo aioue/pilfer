@@ -11,7 +11,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_find_keys import INLINE_SECRET, SECRETS, FindKeysBase
 
-from pilfer import cli, vault_secrets
+from pilfer import session as pilfer_session
+from pilfer import vault_secrets
 from pilfer.vault_set import DRY_RUN_UNCHECKED
 
 
@@ -31,7 +32,7 @@ class TestStatus(FindKeysBase):
 
     def test_backups_without_a_session_list_are_reported_as_orphaned(self) -> None:
         self.assertEqual(self._main("open", "-p", str(self.password))[0], 0)
-        os.unlink(cli.temp_vault_file_list_path)
+        os.unlink(pilfer_session.temp_vault_file_list_path)
         code, out, err = self._status()
         self.assertEqual((code, err), (0, ""))
         self.assertIn("No session list", out)
@@ -235,7 +236,8 @@ class TestNoTerminal(FindKeysBase):
             self.assertTrue(vault_secrets._can_prompt())
 
     def test_rekey_confirmation_needs_a_terminal_or_yes(self) -> None:
-        from pilfer.cli import PilferError, _confirm_rekey
+        from pilfer.errors import PilferError
+        from pilfer.rekey import _confirm_rekey
 
         _confirm_rekey(True, action="x")
         with mock.patch.object(sys, "stdin", io.StringIO("REKEY\n")):

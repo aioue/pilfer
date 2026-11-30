@@ -13,7 +13,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from test_find_keys import PASSWORD, FindKeysBase
 from test_vault_set import _vault
 
-from pilfer import cli
+from pilfer import scan as pilfer_scan
+from pilfer import session as pilfer_session
 
 ESC = "\x1b"
 
@@ -57,7 +58,7 @@ class TestUnreadableVaults(FindKeysBase):
 
     def test_rekey_refuses_an_oversized_vault(self) -> None:
         limit = 16
-        with mock.patch.object(cli, "MAX_READ_BYTES", limit):
+        with mock.patch.object(pilfer_session, "MAX_READ_BYTES", limit):
             code, out, err = self._rekey("--rotate-password-file")
         self.assertEqual(code, 1, out + err)
         self.assertIn("secrets.yml", err)
@@ -70,7 +71,7 @@ class TestUnreadableVaults(FindKeysBase):
         small.write_bytes(_vault().encrypt(b"a: 1\n"))
         limit = len(small.read_bytes()) + 1
         self.assertGreater(len(self.before), limit)
-        with mock.patch.object(cli, "MAX_READ_BYTES", limit):
+        with mock.patch.object(pilfer_session, "MAX_READ_BYTES", limit):
             code, _out, err = self._main("open", "-p", str(self.password))
         self.assertEqual(code, 0, err)
         self.assertIn("Could not read", err)
@@ -80,7 +81,7 @@ class TestUnreadableVaults(FindKeysBase):
     def test_open_caps_the_unreadable_warnings(self) -> None:
         for i in range(7):
             (self.directory / f"big{i}.yml").write_bytes(self.before)
-        with mock.patch.object(cli, "MAX_READ_BYTES", 16):
+        with mock.patch.object(pilfer_session, "MAX_READ_BYTES", 16):
             _code, _out, err = self._main("open", "-p", str(self.password))
         self.assertLess(err.count("Could not read"), 8, err)  # the fixture has 8 unreadable files
         self.assertIn("more", err)
@@ -162,10 +163,8 @@ class TestInlineHardening(FindKeysBase):
         self.assertIn("odd.yml (1)", err)
 
     def test_update_refuses_a_target_over_the_read_cap(self) -> None:
-        from pilfer import vault_set
-
         before = self.vault.read_bytes()
-        with mock.patch.object(vault_set, "MAX_READ_BYTES", 16):
+        with mock.patch.object(pilfer_session, "MAX_READ_BYTES", 16):
             code, out, err = self._main("update", "-p", str(self.password), "tail", "new")
         self.assertEqual(code, 1, out + err)
         self.assertIn("too large", err)
@@ -267,7 +266,7 @@ class TestSkippedVaultForms(FindKeysBase):
 class TestClassifyBytes(unittest.TestCase):
     def test_a_vault_after_long_whitespace_is_still_a_vault(self) -> None:
         data = b" " * 1000 + b"$ANSIBLE_VAULT;1.1;AES256\n6162\n"
-        self.assertEqual(cli._classify_file_bytes("x.yml", data), "file")
+        self.assertEqual(pilfer_scan.classify_file_bytes("x.yml", data), "file")
 
 
 if __name__ == "__main__":

@@ -127,7 +127,7 @@ class KeyNode:
     value_node: yaml.Node
 
 
-_MERGE_TAG = "tag:yaml.org,2002:merge"
+MERGE_TAG = "tag:yaml.org,2002:merge"
 
 
 def walk_keys(root: yaml.Node | None) -> Iterator[KeyNode]:
@@ -151,7 +151,7 @@ def walk_keys(root: yaml.Node | None) -> Iterator[KeyNode]:
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
             for key, value in node.value:
-                if isinstance(key, yaml.ScalarNode) and key.tag != _MERGE_TAG:
+                if isinstance(key, yaml.ScalarNode) and key.tag != MERGE_TAG:
                     child = [*here, key.value]
                     yield KeyNode(child, key, value)
                     yield from visit(value, child)

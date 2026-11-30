@@ -458,3 +458,21 @@ def decrypts(vault: VaultLib, ciphertext: bytes) -> bool:
     except Exception:
         return False
     return True
+
+
+def warn_unused_sources(vault: SourceVault, what: str) -> None:
+    """Warn for each -p / --vault-id / -J whose password decrypted none of `what`."""
+    for source in vault.unused_explicit():
+        print(
+            f"⚠️  Vault password from {source.flag} decrypted none of {what}; another source "
+            "(ansible.cfg, vault_identity_list or another flag) did.",
+            file=sys.stderr,
+        )
+
+
+def sources_from_args(args) -> VaultSources:
+    return VaultSources(
+        password_files=tuple(args.vault_password_files),
+        vault_ids=tuple(args.vault_ids),
+        ask=args.ask_vault_pass,
+    )

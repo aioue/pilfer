@@ -22,45 +22,52 @@ from dataclasses import dataclass
 
 from ansible.parsing.vault import AnsibleVaultFormatError
 
-from pilfer.cli import (
-    MAX_FAILURE_LINES,
-    PilferError,
-    _capped,
-    _classify_file_bytes,
-    _describe_skipped_vault_values,
-    _encrypted_backup_path,
-    _inline_meta_path,
-    _is_regular_file,
-    _load_session,
-    _open_sidecar_path,
-    _refuse_planted_session_links,
-    _session_is_open,
-    _sources,
-    _warn_unused_sources,
-    safe_multiline,
-    safe_text,
-    scan_project,
-)
+from pilfer.errors import MAX_FAILURE_LINES, PilferError, capped, safe_multiline, safe_text
 from pilfer.inline import (
     OpenedFileError,
-    _compose,
+    compose,
     is_whole_file_vault,
     normalize_whole_file_vault,
     read_marked_values,
 )
 from pilfer.key_paths import parse_key_path, render_key_path, walk_keys
+from pilfer.scan import (
+    classify_file_bytes,
+    describe_skipped_vault_values,
+    is_regular_file,
+    scan_project,
+)
+from pilfer.session import (
+    encrypted_backup_path,
+    inline_meta_path,
+    load_session,
+    open_sidecar_path,
+    read_capped,
+    refuse_planted_session_links,
+    session_is_open,
+)
 from pilfer.vault_secrets import (
     load_vault,
     require_terminal_if_prompting,
+    sources_from_args,
     vault_label,
+    warn_unused_sources,
 )
-from pilfer.vault_set import CHECK_PLACEHOLDER, DRY_RUN_UNCHECKED, _shown_path, read_capped
+from pilfer.vault_set import (
+    CHECK_PLACEHOLDER,
+    DRY_RUN_UNCHECKED,
+    read_value,
+    set_keys,
+    shown_path,
+    update_inline_value,
+    warn_value_on_argv,
+)
 
 
 def _listing(names) -> str:
     """Sorted, escaped names, one per line, capped."""
     lines = [f"  {name}" for name in sorted(safe_text(name) for name in names)]
-    return "\n".join(_capped(lines, "  ... and {n} more"))
+    return "\n".join(capped(lines, "  ... and {n} more"))
 
 
 @dataclass
@@ -138,11 +145,11 @@ def _closed_hits(path: str, kind: str, vault: _LazyVault) -> list[KeyHit]:
                 ) from None
             raise PilferError("could not decrypt with this vault password") from None
         try:
-            _, documents = _compose(plaintext, ansible_fallback=True)
+            _, documents = compose(plaintext, ansible_fallback=True)
         except OpenedFileError:
             return []  # a vaulted non-YAML file (conf, template, binary) holds no keys
         return [KeyHit(path, found.path, "file", False, label) for found in _found_keys(documents)]
-    _, documents = _compose(data, ansible_fallback=True)
+    _, documents = compose(data, ansible_fallback=True)
     return [
         KeyHit(path, found.path, "inline", False, _label_or_none(found.value_node.value.encode()))
         for found in _found_keys(documents)
@@ -152,15 +159,15 @@ def _closed_hits(path: str, kind: str, vault: _LazyVault) -> list[KeyHit]:
 
 def _open_hits(path: str, kind: str, include_inline: bool) -> list[KeyHit] | None:
     """Keys of a file open in a session, read from its plaintext. None if it is not open."""
-    if not os.path.exists(_open_sidecar_path(path)):
+    if not os.path.exists(open_sidecar_path(path)):
         return None
     data = read_capped(path, "file")
     if is_whole_file_vault(data):
         return None  # recorded but not yet decrypted: the scan reports it as closed
     if kind == "file":
-        _, documents = _compose(data, ansible_fallback=True)
+        _, documents = compose(data, ansible_fallback=True)
         try:
-            label = vault_label(read_capped(_encrypted_backup_path(path), "file"))
+            label = vault_label(read_capped(encrypted_backup_path(path), "file"))
         except Exception:
             label = None
         return [KeyHit(path, found.path, "file", True, label) for found in _found_keys(documents)]
@@ -168,12 +175,12 @@ def _open_hits(path: str, kind: str, include_inline: bool) -> list[KeyHit] | Non
         return []
     labels = {}
     try:
-        meta = json.loads(read_capped(_inline_meta_path(path), "file"))
+        meta = json.loads(read_capped(inline_meta_path(path), "file"))
         labels = {span["id"]: span.get("vault_id") for span in meta["spans"]}
     except (PilferError, ValueError, KeyError, TypeError):
         pass
     by_key = {marked.key_index: marked.span_id for marked in read_marked_values(data)}
-    _, documents = _compose(data)
+    _, documents = compose(data)
     return [
         KeyHit(
             path, found.path, "inline", True, labels.get(by_key[found.key_node.start_mark.index])
@@ -223,9 +230,9 @@ def collect_keys(
         failures.append(path)
         return None
 
-    if _session_is_open():
-        _refuse_planted_session_links()
-        for entry in _load_session():
+    if session_is_open():
+        refuse_planted_session_links()
+        for entry in load_session():
             path = os.path.abspath(entry["path"])
             if wanted and path != wanted:
                 continue
@@ -238,7 +245,7 @@ def collect_keys(
         # Outside the project tree is allowed when it is named.
         targets = []
         if os.path.isfile(wanted) and not os.path.islink(wanted):
-            kind = _classify_file_bytes(
+            kind = classify_file_bytes(
                 wanted, read_capped(wanted, "file"), include_encrypted_vars=include_inline
             )
             if kind:
@@ -254,13 +261,13 @@ def collect_keys(
             f"pilfer: warning: {safe_text(path)}: {reason}"
             for path, reason in sorted(scan.unreadable_other)
         ]
-        for line in _capped(warnings, "pilfer: ... and {n} more warning(s)"):
+        for line in capped(warnings, "pilfer: ... and {n} more warning(s)"):
             print(line, file=sys.stderr)
         if scan.skipped_vault_values:
             # Their names are not searched: say so, or a file whose only !vault
             # values are in unsupported forms looks like it holds no keys.
             print(
-                f"pilfer: warning: {_describe_skipped_vault_values(scan)}; their keys are not searched",
+                f"pilfer: warning: {describe_skipped_vault_values(scan)}; their keys are not searched",
                 file=sys.stderr,
             )
     for target in targets:
@@ -311,8 +318,8 @@ def run_find_keys(args) -> int:
     """Exit 0 when a key matched, 1 when none did, 2 on an error."""
     try:
         matches = _matcher(args)
-        require_terminal_if_prompting(_sources(args))
-        vault = _LazyVault(_sources(args))
+        require_terminal_if_prompting(sources_from_args(args))
+        vault = _LazyVault(sources_from_args(args))
         hits, failures = collect_keys(vault, args.include_encrypted_vars)
     except PilferError as exc:
         print(f"pilfer: {safe_multiline(str(exc))}", file=sys.stderr)
@@ -360,16 +367,14 @@ def run_find_keys(args) -> int:
 
 def run_update(args) -> int:
     """Replace the value of an existing key, found by name. Refuses missing or ambiguous keys."""
-    from pilfer.vault_set import read_value, set_keys, update_inline_value, warn_value_on_argv
-
     warn_value_on_argv(args)
-    require_terminal_if_prompting(_sources(args))
+    require_terminal_if_prompting(sources_from_args(args))
     keypath = parse_key_path(args.key)
-    shown = _shown_path(keypath)
-    if args.file and not _is_regular_file(args.file):
+    shown = shown_path(keypath)
+    if args.file and not is_regular_file(args.file):
         problem = "is not a regular file" if os.path.lexists(args.file) else "does not exist"
         raise PilferError(f"--file {args.file} {problem}")
-    vault = _LazyVault(_sources(args))
+    vault = _LazyVault(sources_from_args(args))
     hits, failed = collect_keys(vault, True, only_file=args.file)
     matching = [hit for hit in hits if hit.path == keypath]
     for hit in matching:
@@ -444,5 +449,5 @@ def run_update(args) -> int:
     print(f"{action} {safe_text(shown)} in {safe_text(_shown(target.file))}")
     if args.dry_run and value is None:
         print(DRY_RUN_UNCHECKED)
-    _warn_unused_sources(secrets, safe_text(_shown(target.file)))
+    warn_unused_sources(secrets, safe_text(_shown(target.file)))
     return 0

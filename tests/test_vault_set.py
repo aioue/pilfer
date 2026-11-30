@@ -28,8 +28,8 @@ from ansible.errors import AnsibleError
 from ansible.parsing.vault import VaultLib, VaultSecret
 
 from pilfer import vault_set
-from pilfer.cli import PilferError
-from pilfer.inline import _yaml_double_quoted
+from pilfer.errors import PilferError
+from pilfer.inline import yaml_double_quoted
 from pilfer.vault_set import set_keys
 
 PILFER_SCRIPT = Path(__file__).resolve().parents[1] / "pilfer.py"
@@ -64,7 +64,7 @@ def _vault(password: str = PASSWORD) -> VaultLib:
 
 
 def _expected_target(value: str) -> str:
-    return FIXTURE.replace('"old-value"', _yaml_double_quoted(value))
+    return FIXTURE.replace('"old-value"', yaml_double_quoted(value))
 
 
 class VaultSetBase(unittest.TestCase):
@@ -734,7 +734,7 @@ class TestVaultSetUnsafe(VaultSetBase):
             yaml.safe_load("a: !unsafe x\n")
 
     def test_open_leaves_a_file_changed_during_decrypt(self) -> None:
-        from pilfer.cli import _decrypt_whole_file
+        from pilfer.open_close import _decrypt_whole_file
 
         other = _vault().encrypt(b"target: other\n")
         real = VaultLib.decrypt
@@ -878,10 +878,12 @@ class TestVaultSetCLI(VaultSetBase):
     def test_cli_refuses_before_reading_stdin(self) -> None:
         # A refusal must come before the secret is typed or pasted, not after.
         (self.directory / "secrets.yml.pilfer-open").touch()
-        with mock.patch.object(vault_set, "read_value") as read_value:
-            from pilfer.cli import main
+        from pilfer import cli
 
-            self.assertEqual(main(["set", "-p", str(self.password), str(self.vault), "target"]), 1)
+        with mock.patch.object(cli, "read_value") as read_value:
+            self.assertEqual(
+                cli.main(["set", "-p", str(self.password), str(self.vault), "target"]), 1
+            )
         read_value.assert_not_called()
         self._assert_untouched()
 
@@ -964,16 +966,17 @@ class TestVaultSetCLI(VaultSetBase):
 
 class TestReviewFollowups(VaultSetBase):
     def test_failed_decrypt_leaves_another_opens_backup(self) -> None:
-        from pilfer import cli
+        from pilfer import open_close as pilfer_open_close
+        from pilfer import session as pilfer_session
 
         plain = self.directory / "open.yml"
         plain.write_text("target: already-open\n", encoding="utf-8")
-        backup = Path(cli._encrypted_backup_path(str(plain)))
+        backup = Path(pilfer_session.encrypted_backup_path(str(plain)))
         backup.parent.mkdir(parents=True, exist_ok=True)
         backup.write_bytes(b"$ANSIBLE_VAULT;1.1;AES256\nkeep-this-backup\n")
-        cli._write_session([{"path": str(plain), "kind": "file"}])
+        pilfer_session.write_session([{"path": str(plain), "kind": "file"}])
         with self.assertRaises(PilferError) as caught:
-            cli.decrypt_vault_files(str(self.password))
+            pilfer_open_close.decrypt_vault_files(str(self.password))
         # Nothing outside this call's own writes is touched on total failure.
         self.assertIn("nothing was opened", str(caught.exception))
         self.assertEqual(backup.read_bytes(), b"$ANSIBLE_VAULT;1.1;AES256\nkeep-this-backup\n")
@@ -1063,7 +1066,7 @@ class TestReviewFollowups(VaultSetBase):
         self.assertEqual(self._view(), _expected_target(SENTINEL))
 
     def test_password_rotate_refuses_a_symlink_backup(self) -> None:
-        from pilfer.cli import _rotate_password_file
+        from pilfer.rekey import _rotate_password_file
 
         old = self._password_file("old-pass", "old-secret")
         new = self._password_file("new-pass", "new-secret")
@@ -1078,7 +1081,7 @@ class TestReviewFollowups(VaultSetBase):
         self.assertEqual(old.read_text(encoding="utf-8").strip(), "old-secret")
 
     def test_password_rotate_installs_new_and_keeps_old(self) -> None:
-        from pilfer.cli import _rotate_password_file
+        from pilfer.rekey import _rotate_password_file
 
         old = self._password_file("old-pass", "old-secret")
         new = self._password_file("new-pass", "new-secret")
@@ -1092,15 +1095,17 @@ class TestReviewFollowups(VaultSetBase):
         self._assert_no_temp()
 
     def test_password_rotate_failure_keeps_old_and_drops_backup(self) -> None:
-        from pilfer import cli
+        from pilfer import rekey as pilfer_rekey
 
         old = self._password_file("old-pass", "old-secret")
         new = self._password_file("new-pass", "new-secret")
         with (
-            mock.patch.object(cli, "write_atomic", side_effect=OSError(28, "No space left")),
+            mock.patch.object(
+                pilfer_rekey, "write_atomic", side_effect=OSError(28, "No space left")
+            ),
             self.assertRaises(PilferError) as caught,
         ):
-            cli._rotate_password_file(str(old), str(new))
+            pilfer_rekey._rotate_password_file(str(old), str(new))
         self.assertNotIn("old-pass", str(caught.exception))
         self.assertEqual(old.read_text(encoding="utf-8").strip(), "old-secret")
         self.assertFalse((self.directory / "old-pass_old").exists())
@@ -1108,21 +1113,21 @@ class TestReviewFollowups(VaultSetBase):
     def test_password_rotate_fsync_failure_after_the_replace_says_it_rotated(self) -> None:
         # The directory fsync fails after os.replace: the new password is live,
         # so the message must not claim the file still holds the old one.
-        from pilfer import cli
+        from pilfer import rekey as pilfer_rekey
 
         old = self._password_file("old-pass", "old-secret")
         new = self._password_file("new-pass", "new-secret")
-        real = cli.write_atomic
+        real = pilfer_rekey.write_atomic
 
         def replace_then_fail(path, data, **kwargs):
             real(path, data, **kwargs)
             raise OSError(5, "Input/output error")
 
         with (
-            mock.patch.object(cli, "write_atomic", replace_then_fail),
+            mock.patch.object(pilfer_rekey, "write_atomic", replace_then_fail),
             self.assertRaises(PilferError) as caught,
         ):
-            cli._rotate_password_file(str(old), str(new))
+            pilfer_rekey._rotate_password_file(str(old), str(new))
         self.assertIn("now holds the new password", str(caught.exception))
         self.assertNotIn("old-pass", str(caught.exception))
         self.assertEqual(old.read_text(encoding="utf-8").strip(), "new-secret")
@@ -1132,20 +1137,21 @@ class TestReviewFollowups(VaultSetBase):
 
     def test_read_no_follow_refuses_a_fifo_without_blocking(self) -> None:
         # A FIFO planted as a backup or hash must fail the read, not hang it.
-        from pilfer import cli
+        from pilfer import session as pilfer_session
 
         fifo = self.directory / "planted"
         os.mkfifo(fifo)
         self._guard()
         with self.assertRaisesRegex(PilferError, "not a regular file"):
-            cli._read_no_follow(str(fifo), "backup")
+            pilfer_session.read_no_follow(str(fifo), "backup")
         fifo.unlink()
 
     def test_password_rotate_interrupted_after_the_replace_keeps_the_backup(self) -> None:
         # ctrl-c in write_atomic's directory fsync arrives after os.replace: the
         # live file already holds the new password, so the backup is the only
         # copy of the old one.
-        from pilfer import cli, publish
+        from pilfer import publish
+        from pilfer import rekey as pilfer_rekey
 
         old = self._password_file("old-pass", "old-secret")
         new = self._password_file("new-pass", "new-secret")
@@ -1159,7 +1165,7 @@ class TestReviewFollowups(VaultSetBase):
             mock.patch.object(publish, "_fsync_directory", side_effect=interrupt),
             self.assertRaises(KeyboardInterrupt),
         ):
-            cli._rotate_password_file(str(old), str(new))
+            pilfer_rekey._rotate_password_file(str(old), str(new))
         self.assertEqual(old.read_text(encoding="utf-8").strip(), "new-secret")
         backup = self.directory / "old-pass_old"
         self.assertEqual(backup.read_text(encoding="utf-8").strip(), "old-secret")

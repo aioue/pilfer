@@ -28,8 +28,12 @@ from ansible.parsing.vault import VaultLib, VaultSecret
 
 from pilfer import __version__ as pilfer_version
 from pilfer import cli as pilfer_cli
+from pilfer import errors as pilfer_errors
 from pilfer import inline as pilfer_inline
+from pilfer import open_close as pilfer_open_close
 from pilfer import publish as pilfer_publish
+from pilfer import rekey as pilfer_rekey
+from pilfer import scan as pilfer_scan
 
 
 class _VaultTagLoader(yaml.SafeLoader):
@@ -87,7 +91,7 @@ class ProjectDirTest(unittest.TestCase):
 
 
 class TestPilferCLI(ProjectDirTest):
-    """Open/close happy paths through the pilfer.cli functions."""
+    """Open/close happy paths through the pilfer.open_close functions."""
 
     def setUp(self):
         super().setUp()
@@ -114,10 +118,10 @@ class TestPilferCLI(ProjectDirTest):
                 self.original_hashes[filename] = hashlib.sha256(f.read()).hexdigest()
 
     def pilfer_open(self, vault_pass_file="vault_pass"):
-        pilfer_cli.open_vault_files(vault_pass_file)
+        pilfer_open_close.open_vault_files(vault_pass_file)
 
     def pilfer_close(self, vault_pass_file="vault_pass"):
-        return pilfer_cli.recrypt_vault_files(vault_pass_file)
+        return pilfer_open_close.recrypt_vault_files(vault_pass_file)
 
     def test_unchanged_files_same_hash(self):
         self.pilfer_open()
@@ -449,8 +453,8 @@ class TestSessionSafety(ProjectDirTest):
                 },
                 f,
             )
-        with self.assertRaises(pilfer_cli.PilferError):
-            pilfer_cli.decrypt_vault_files("vault_pass")
+        with self.assertRaises(pilfer_errors.PilferError):
+            pilfer_open_close.decrypt_vault_files("vault_pass")
         with open(victim, "rb") as f:
             self.assertTrue(f.read().startswith(b"$ANSIBLE_VAULT;"))
 
@@ -473,7 +477,7 @@ class TestSessionSafety(ProjectDirTest):
             if "encrypted" in files
         )
         shutil.copy2(backup, "secret.yml")
-        found = pilfer_cli.scan_project().targets
+        found = pilfer_scan.scan_project().targets
         self.assertEqual(len(found), 1)
         self.assertTrue(found[0]["path"].endswith("secret.yml"))
         self.assertFalse(any(".vault" in e["path"] for e in found))
@@ -483,7 +487,7 @@ class TestSessionSafety(ProjectDirTest):
         os.makedirs(os.path.join(nested, ".git"))
         with open(os.path.join(nested, "nested_secret.yml"), "wb") as f:
             f.write(self.vault.encrypt(b"nested: 1\n"))
-        found = pilfer_cli.scan_project().targets
+        found = pilfer_scan.scan_project().targets
         paths = [e["path"] for e in found]
         self.assertTrue(any(p.endswith("secret.yml") for p in paths))
         self.assertFalse(any("nested_secret.yml" in p for p in paths))
@@ -496,7 +500,7 @@ class TestSessionSafety(ProjectDirTest):
             f.write("gitdir: ../.git/modules/submodule_project\n")
         with open(os.path.join(nested, "nested_secret.yml"), "wb") as f:
             f.write(self.vault.encrypt(b"nested: 1\n"))
-        found = pilfer_cli.scan_project().targets
+        found = pilfer_scan.scan_project().targets
         paths = [e["path"] for e in found]
         self.assertTrue(any(p.endswith("secret.yml") for p in paths))
         self.assertFalse(any("nested_secret.yml" in p for p in paths))
@@ -519,15 +523,18 @@ class TestSessionSafety(ProjectDirTest):
             with self.subTest(old=old):
                 with open("vaultedFileList.json", "w") as f:
                     json.dump(old, f)
-                for action in (pilfer_cli.decrypt_vault_files, pilfer_cli.recrypt_vault_files):
-                    with self.assertRaises(pilfer_cli.PilferError) as caught:
+                for action in (
+                    pilfer_open_close.decrypt_vault_files,
+                    pilfer_open_close.recrypt_vault_files,
+                ):
+                    with self.assertRaises(pilfer_errors.PilferError) as caught:
                         action("vault_pass")
                     self.assertIn("older pilfer", str(caught.exception))
                 with open("secret.yml", "rb") as f:
                     self.assertEqual(f.read(), before)
 
     def test_failed_open_removes_only_what_it_wrote(self):
-        real_write = pilfer_cli.write_atomic
+        real_write = pilfer_open_close.write_atomic
 
         def fail_on_hash(path, data, **kwargs):
             if path.endswith("hash"):
@@ -536,7 +543,7 @@ class TestSessionSafety(ProjectDirTest):
 
         with open("secret.yml", "rb") as f:
             before = f.read()
-        with mock.patch.object(pilfer_cli, "write_atomic", side_effect=fail_on_hash):
+        with mock.patch.object(pilfer_open_close, "write_atomic", side_effect=fail_on_hash):
             result = pilfer_cli.main(["open", "-p", "vault_pass"])
         self.assertEqual(result, 1)
         with open("secret.yml", "rb") as f:
@@ -577,7 +584,7 @@ class TestSessionSafety(ProjectDirTest):
             self._interrupt_once_when(self._plaintext_landed),
             self.assertRaises(KeyboardInterrupt),
         ):
-            pilfer_cli.open_vault_files("vault_pass")
+            pilfer_open_close.open_vault_files("vault_pass")
         self.assertTrue(os.path.isfile("secret.yml.pilfer-open"))
         self.assertTrue(
             any("encrypted" in files for _root, _dirs, files in os.walk(".vault")),
@@ -604,7 +611,7 @@ class TestSessionSafety(ProjectDirTest):
             self._interrupt_once_when(first_backup_landed),
             self.assertRaises(KeyboardInterrupt),
         ):
-            pilfer_cli.open_vault_files("vault_pass")
+            pilfer_open_close.open_vault_files("vault_pass")
         leftovers = [
             os.path.join(root, name) for root, _dirs, files in os.walk(".vault") for name in files
         ]
@@ -634,14 +641,14 @@ class TestSessionSafety(ProjectDirTest):
         stderr = io.StringIO()
         with open("new_pass", "w") as f:
             f.write("new_password\n")
-        real = pilfer_cli._rekey_whole_file
+        real = pilfer_rekey._rekey_whole_file
 
         def interrupt(*args, **kwargs):
             real(*args, **kwargs)
             raise KeyboardInterrupt
 
         with (
-            mock.patch.object(pilfer_cli, "_rekey_whole_file", side_effect=interrupt),
+            mock.patch.object(pilfer_rekey, "_rekey_whole_file", side_effect=interrupt),
             contextlib.redirect_stderr(stderr),
         ):
             result = pilfer_cli.main(
@@ -666,7 +673,7 @@ class TestSessionSafety(ProjectDirTest):
         for name in ("secret.yml", "other.yml"):
             with open(name, "rb") as f:
                 before[name] = f.read()
-        real = pilfer_cli._decrypt_whole_file
+        real = pilfer_open_close._decrypt_whole_file
         calls = []
 
         def interrupt_second(path, *args, **kwargs):
@@ -676,10 +683,12 @@ class TestSessionSafety(ProjectDirTest):
             return real(path, *args, **kwargs)
 
         with (
-            mock.patch.object(pilfer_cli, "_decrypt_whole_file", side_effect=interrupt_second),
+            mock.patch.object(
+                pilfer_open_close, "_decrypt_whole_file", side_effect=interrupt_second
+            ),
             self.assertRaises(KeyboardInterrupt),
         ):
-            pilfer_cli.open_vault_files("vault_pass")
+            pilfer_open_close.open_vault_files("vault_pass")
         closed = self._run("close")
         self.assertEqual(closed.returncode, 0, closed.stdout + closed.stderr)
         self.assertNotIn("Plaintext may remain", closed.stderr)
@@ -695,7 +704,7 @@ class TestSessionSafety(ProjectDirTest):
             f.write(self.vault.encrypt(b"other: 1\n"))
         for name in ("secret.yml", "other.yml"):
             os.chmod(name, 0o640)
-        real = pilfer_cli._decrypt_whole_file
+        real = pilfer_open_close._decrypt_whole_file
         calls = []
 
         def interrupt_second(path, *args, **kwargs):
@@ -705,10 +714,12 @@ class TestSessionSafety(ProjectDirTest):
             return real(path, *args, **kwargs)
 
         with (
-            mock.patch.object(pilfer_cli, "_decrypt_whole_file", side_effect=interrupt_second),
+            mock.patch.object(
+                pilfer_open_close, "_decrypt_whole_file", side_effect=interrupt_second
+            ),
             self.assertRaises(KeyboardInterrupt),
         ):
-            pilfer_cli.open_vault_files("vault_pass")
+            pilfer_open_close.open_vault_files("vault_pass")
         self.assertEqual(stat.S_IMODE(os.stat(calls[0]).st_mode), 0o600)
         closed = self._run("close")
         self.assertEqual(closed.returncode, 0, closed.stdout + closed.stderr)
@@ -719,10 +730,12 @@ class TestSessionSafety(ProjectDirTest):
         with open("secret.yml", "rb") as f:
             before = f.read()
         with (
-            mock.patch.object(pilfer_cli, "_decrypt_whole_file", side_effect=KeyboardInterrupt),
+            mock.patch.object(
+                pilfer_open_close, "_decrypt_whole_file", side_effect=KeyboardInterrupt
+            ),
             self.assertRaises(KeyboardInterrupt),
         ):
-            pilfer_cli.open_vault_files("vault_pass")
+            pilfer_open_close.open_vault_files("vault_pass")
         # Nothing was opened, so there is nothing a password could prove.
         closed = self._run("close", password_file="does-not-exist")
         self.assertEqual(closed.returncode, 0, closed.stdout + closed.stderr)
@@ -1086,7 +1099,7 @@ class TestInlineVault(ProjectDirTest):
 
     def test_inline_skipped_without_flag(self):
         self._write_vars_file(("db_password", b"super-secret"))
-        found = pilfer_cli.scan_project(include_encrypted_vars=False).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=False).targets
         self.assertEqual(found, [])
         opened = self._run("open", include_encrypted_vars=False)
         self.assertEqual(opened.returncode, 0, opened.stderr)
@@ -1324,8 +1337,8 @@ class TestInlineVault(ProjectDirTest):
         with open("group_vars.yml", "w") as handle:
             handle.write(edited)
         with mock.patch.object(pilfer_inline, "splice", side_effect=drop_a_line):
-            with self.assertRaises(pilfer_cli.PilferError):
-                pilfer_cli.recrypt_vault_files("vault_pass")
+            with self.assertRaises(pilfer_errors.PilferError):
+                pilfer_open_close.recrypt_vault_files("vault_pass")
         with open("group_vars.yml") as handle:
             self.assertEqual(handle.read(), edited)
         self.assertTrue(os.path.isfile("vaultedFileList.json"))
@@ -1689,13 +1702,13 @@ class TestInlineVault(ProjectDirTest):
         enc = self.vault.encrypt(b"secret").decode()
         with open("README.md", "w") as f:
             f.write("# docs\n\n```\n" + enc + "```\n")
-        found = pilfer_cli.scan_project(include_encrypted_vars=True).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=True).targets
         self.assertEqual(found, [])
 
     def test_whole_file_not_treated_as_inline(self):
         with open("only_whole.yml", "wb") as f:
             f.write(self.vault.encrypt(b"a: 1\n"))
-        found = pilfer_cli.scan_project(include_encrypted_vars=True).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=True).targets
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["kind"], "file")
 
@@ -1710,7 +1723,7 @@ class TestDiscoveryOptimizations(ProjectDirTest):
         # presence alone shouldn't break discovery.
         with open("big.txt", "wb") as f:
             f.write(b"x" * (1024 * 1024))
-        found = pilfer_cli.scan_project(include_encrypted_vars=False).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=False).targets
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["kind"], "file")
 
@@ -1719,7 +1732,7 @@ class TestDiscoveryOptimizations(ProjectDirTest):
             f.write(self.vault.encrypt(b"should-not-open\n"))
         with open("real.yml", "wb") as f:
             f.write(self.vault.encrypt(b"ok: 1\n"))
-        scan = pilfer_cli.scan_project(include_encrypted_vars=True)
+        scan = pilfer_scan.scan_project(include_encrypted_vars=True)
         paths = [os.path.basename(e["path"]) for e in scan.targets]
         self.assertEqual(paths, ["real.yml"])
         # Not a target, but a vault pilfer will not rekey: a warning, and rekey refuses.
@@ -1730,15 +1743,15 @@ class TestDiscoveryOptimizations(ProjectDirTest):
 
     def test_compound_archive_suffix_is_denylisted(self):
         """backup.tar.zst must not be a vault target. splitext only sees .zst."""
-        self.assertTrue(pilfer_cli._should_skip_by_extension("backup.tar.zst"))
-        self.assertTrue(pilfer_cli._should_skip_by_extension("dump.zst"))
-        self.assertFalse(pilfer_cli._should_skip_by_extension("group_vars.yml"))
-        self.assertFalse(pilfer_cli._should_skip_by_extension("weirdname"))
+        self.assertTrue(pilfer_scan._should_skip_by_extension("backup.tar.zst"))
+        self.assertTrue(pilfer_scan._should_skip_by_extension("dump.zst"))
+        self.assertFalse(pilfer_scan._should_skip_by_extension("group_vars.yml"))
+        self.assertFalse(pilfer_scan._should_skip_by_extension("weirdname"))
         with open("backup.tar.zst", "wb") as f:
             f.write(self.vault.encrypt(b"should-not-open\n"))
         with open("real.yml", "wb") as f:
             f.write(self.vault.encrypt(b"ok: 1\n"))
-        found = pilfer_cli.scan_project(include_encrypted_vars=True).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=True).targets
         paths = [os.path.basename(e["path"]) for e in found]
         self.assertEqual(paths, ["real.yml"])
 
@@ -1746,7 +1759,7 @@ class TestDiscoveryOptimizations(ProjectDirTest):
         body = encrypt_string_yaml(self.vault, "db_password", b"super-secret")
         with open("group_vars.yml", "w") as f:
             f.write("---\n" + body)
-        found = pilfer_cli.scan_project(include_encrypted_vars=True).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=True).targets
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["kind"], "inline")
 
@@ -1755,7 +1768,7 @@ class TestDiscoveryOptimizations(ProjectDirTest):
         body = encrypt_string_yaml(self.vault, "db_password", b"super-secret")
         with open("weirdname", "w") as f:
             f.write("---\n" + body)
-        found = pilfer_cli.scan_project(include_encrypted_vars=True).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=True).targets
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["kind"], "inline")
 
@@ -1764,7 +1777,7 @@ class TestDiscoveryOptimizations(ProjectDirTest):
             f.write(self.vault.encrypt(b"whole: 1\n"))
         with open("inline.yml", "w") as f:
             f.write("---\n" + encrypt_string_yaml(self.vault, "tok", b"v"))
-        found = pilfer_cli.scan_project(include_encrypted_vars=True).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=True).targets
         kinds = sorted(e["kind"] for e in found)
         self.assertEqual(kinds, ["file", "inline"])
 
@@ -1772,7 +1785,7 @@ class TestDiscoveryOptimizations(ProjectDirTest):
         ciphertext = self.vault.encrypt(b"a: 1\n")
         with open("bom_secret.yml", "wb") as f:
             f.write(b"\xef\xbb\xbf" + ciphertext)
-        found = pilfer_cli.scan_project(include_encrypted_vars=False).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=False).targets
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["kind"], "file")
 
@@ -1780,7 +1793,7 @@ class TestDiscoveryOptimizations(ProjectDirTest):
         ciphertext = self.vault.encrypt(b"a: 1\n")
         with open("ws_secret.yml", "wb") as f:
             f.write(b"\n\n  " + ciphertext)
-        found = pilfer_cli.scan_project(include_encrypted_vars=False).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=False).targets
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["kind"], "file")
 
@@ -1790,10 +1803,10 @@ class TestDiscoveryOptimizations(ProjectDirTest):
             f.write("test_password")
         with open("bom_secret.yml", "wb") as f:
             f.write(b"\xef\xbb\xbf" + ciphertext)
-        pilfer_cli.open_vault_files("vault_pass")
+        pilfer_open_close.open_vault_files("vault_pass")
         with open("bom_secret.yml", "rb") as f:
             self.assertEqual(f.read(), b"secret_key: hunter2\n")
-        self.assertEqual(pilfer_cli.recrypt_vault_files("vault_pass"), 0)
+        self.assertEqual(pilfer_open_close.recrypt_vault_files("vault_pass"), 0)
         with open("bom_secret.yml", "rb") as f:
             # An unchanged close puts back the exact bytes, BOM included.
             self.assertEqual(f.read(), b"\xef\xbb\xbf" + ciphertext)
@@ -1806,10 +1819,10 @@ class TestCompatibility(ProjectDirTest):
             f.write(self.vault.encrypt(b"test: value\n"))
 
     def test_identical_behavior(self):
-        pilfer_cli.open_vault_files("vault_pass")
+        pilfer_open_close.open_vault_files("vault_pass")
         with open("test_vault.yml", "rb") as f:
             cli_decrypted = f.read()
-        self.assertEqual(pilfer_cli.recrypt_vault_files("vault_pass"), 0)
+        self.assertEqual(pilfer_open_close.recrypt_vault_files("vault_pass"), 0)
         self.assertEqual(cli_decrypted, b"test: value\n")
 
         opened = self.run_pilfer("open", "-p", "vault_pass")
@@ -2077,22 +2090,22 @@ class TestAllowRemovalsAndRekey(ProjectDirTest):
                     ).encode()
                 with open("secret.yml", "wb") as f:
                     f.write(body)
-                new = pilfer_cli.NewSecret(VaultSecret(b"new_password"), None)
+                new = pilfer_rekey.NewSecret(VaultSecret(b"new_password"), None)
                 with mock.patch.object(
                     VaultLib, "encrypt", autospec=True, side_effect=wrong_secret
                 ):
-                    with self.assertRaises(pilfer_cli.PilferError):
+                    with self.assertRaises(pilfer_errors.PilferError):
                         if kind == "file":
-                            pilfer_cli._rekey_whole_file("secret.yml", self.vault, new)
+                            pilfer_rekey._rekey_whole_file("secret.yml", self.vault, new)
                         else:
-                            pilfer_cli._rekey_inline_file("secret.yml", self.vault, new)
+                            pilfer_rekey._rekey_inline_file("secret.yml", self.vault, new)
                 with open("secret.yml", "rb") as f:
                     self.assertEqual(f.read(), body)
 
     def test_close_refuses_ciphertext_that_decrypts_to_something_else(self):
         with open("secret.yml", "wb") as f:
             f.write(self.vault.encrypt(b"secret_key: hunter2\n"))
-        pilfer_cli.open_vault_files("vault_pass")
+        pilfer_open_close.open_vault_files("vault_pass")
         with open("secret.yml", "wb") as f:
             f.write(b"secret_key: edited\n")
         real_encrypt = VaultLib.encrypt
@@ -2101,8 +2114,8 @@ class TestAllowRemovalsAndRekey(ProjectDirTest):
             return real_encrypt(vault, b"something else", *args, **kwargs)
 
         with mock.patch.object(VaultLib, "encrypt", autospec=True, side_effect=wrong_secret):
-            with self.assertRaises(pilfer_cli.PilferError):
-                pilfer_cli.recrypt_vault_files("vault_pass")
+            with self.assertRaises(pilfer_errors.PilferError):
+                pilfer_open_close.recrypt_vault_files("vault_pass")
         with open("secret.yml", "rb") as f:
             self.assertEqual(f.read(), b"secret_key: edited\n")
         self.assertTrue(os.path.isfile("vaultedFileList.json"))
@@ -2203,7 +2216,7 @@ class TestAllowRemovalsAndRekey(ProjectDirTest):
         # Crash leftover: vault ciphertext under staging name next to target.
         with open(".pilfer-rekey-deadbeef", "wb") as f:
             f.write(self.vault.encrypt(b"orphan: true\n"))
-        found = pilfer_cli.scan_project(include_encrypted_vars=True).targets
+        found = pilfer_scan.scan_project(include_encrypted_vars=True).targets
         paths = [e["path"] for e in found]
         self.assertTrue(any(p.endswith("secret.yml") for p in paths))
         self.assertFalse(any(".pilfer-rekey-" in p for p in paths))
@@ -2320,17 +2333,22 @@ class TestAllowRemovalsAndRekey(ProjectDirTest):
         """User-facing emoji prefixes must be followed by a space."""
         import re
 
-        cli_text = (Path(__file__).resolve().parents[1] / "pilfer" / "cli.py").read_text()
         vs16 = "️"
-        for emoji in ("🔓", "🔒", "✅", "⏭️", "🔍", "ℹ️", "🔐", "⚠️"):
-            for match in re.finditer(re.escape(emoji), cli_text):
-                rest = cli_text[match.end() :]
-                rest = rest.removeprefix(vs16)
-                self.assertTrue(
-                    rest[:1] == " ",
-                    f"{emoji!r} not followed by space near "
-                    f"{cli_text[match.start() : match.start() + 24]!r}",
-                )
+        found = 0
+        # Every module: messages print from open_close, rekey and scan too.
+        for source in sorted((Path(__file__).resolve().parents[1] / "pilfer").glob("*.py")):
+            text = source.read_text()
+            for emoji in ("🔓", "🔒", "✅", "⏭️", "🔍", "ℹ️", "🔐", "⚠️"):
+                for match in re.finditer(re.escape(emoji), text):
+                    found += 1
+                    rest = text[match.end() :]
+                    rest = rest.removeprefix(vs16)
+                    self.assertTrue(
+                        rest[:1] == " ",
+                        f"{emoji!r} not followed by space in {source.name} near "
+                        f"{text[match.start() : match.start() + 24]!r}",
+                    )
+        self.assertGreater(found, 0)
 
 
 @unittest.skipIf(os.geteuid() == 0, "root can write a read-only HOME")
