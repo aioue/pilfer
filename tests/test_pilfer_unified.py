@@ -2333,17 +2333,22 @@ class TestAllowRemovalsAndRekey(ProjectDirTest):
         """User-facing emoji prefixes must be followed by a space."""
         import re
 
-        cli_text = (Path(__file__).resolve().parents[1] / "pilfer" / "cli.py").read_text()
         vs16 = "️"
-        for emoji in ("🔓", "🔒", "✅", "⏭️", "🔍", "ℹ️", "🔐", "⚠️"):
-            for match in re.finditer(re.escape(emoji), cli_text):
-                rest = cli_text[match.end() :]
-                rest = rest.removeprefix(vs16)
-                self.assertTrue(
-                    rest[:1] == " ",
-                    f"{emoji!r} not followed by space near "
-                    f"{cli_text[match.start() : match.start() + 24]!r}",
-                )
+        found = 0
+        # Every module: messages print from open_close, rekey and scan too.
+        for source in sorted((Path(__file__).resolve().parents[1] / "pilfer").glob("*.py")):
+            text = source.read_text()
+            for emoji in ("🔓", "🔒", "✅", "⏭️", "🔍", "ℹ️", "🔐", "⚠️"):
+                for match in re.finditer(re.escape(emoji), text):
+                    found += 1
+                    rest = text[match.end() :]
+                    rest = rest.removeprefix(vs16)
+                    self.assertTrue(
+                        rest[:1] == " ",
+                        f"{emoji!r} not followed by space in {source.name} near "
+                        f"{text[match.start() : match.start() + 24]!r}",
+                    )
+        self.assertGreater(found, 0)
 
 
 @unittest.skipIf(os.geteuid() == 0, "root can write a read-only HOME")
