@@ -72,12 +72,13 @@ vault_password_file = ~/.ansible-vault/.vault-file
 ```
 pilfer [--version] COMMAND ...
 
-Commands: open | close | status | find-keys | set | update | rekey | completion | agent-guide
+Commands: open | close | status | find-keys | get | set | update | rekey | completion | agent-guide
 
 pilfer open [--include-encrypted-vars] [-q] [VAULT OPTIONS]
 pilfer close [--confirm-delete] [VAULT OPTIONS]
 pilfer status [--json]
 pilfer find-keys [-E] [-i] [--path] [--include-encrypted-vars] [-l | --json] [PATTERN ...] [VAULT OPTIONS]
+pilfer get [--file FILE] [--include-encrypted-vars] [--show] [VAULT OPTIONS] KEY
 pilfer update [--file FILE] [--include-encrypted-vars] [--dry-run] [VAULT OPTIONS] KEY [VALUE]
 pilfer rekey [--old-vault-password-file OLD]... [--old-vault-id ID]... (--new-vault-password-file NEW | --new-vault-id ID) [options]
 pilfer set [--dry-run] [VAULT OPTIONS] FILE KEY [VALUE]
@@ -112,7 +113,7 @@ If `.vault/` holds leftover backups but there is no session list, `status` says 
 
 ### Find which file holds a key
 
-`pilfer find-keys` lists the keys in your vault files and prints the file and key name for each match. It never prints a value, a length or a hash.
+`pilfer find-keys` lists the keys in your vault files and prints the file and key name for each match. It never prints a value, a length or a hash. To read a value, see [Read a value](#read-a-value).
 
 ```bash
 pilfer find-keys db_password          # exact name
@@ -136,7 +137,24 @@ t.yml: api_token
 - Exit status: 0 when a key matched, 1 when none did, 2 on an error. A vault file it cannot read or decrypt is named on stderr and gives 2, even when other files matched. It exits 141 if its output pipe closes early, as with `| head`; see [Unreadable files](#unreadable-files).
 - Text output escapes characters Python treats as non-printable (`\x1b`, U+202E). `--json` uses standard JSON escapes.
 
-A whole-file vault hides its key names from `grep`. `find-keys` decrypts each file in memory, so it shows those names to anyone who has the password. Pilfer has no value search, which would let you guess a secret. Files open in a session are read from their plaintext and tagged `(open)`. Keys whose value is an inline `!vault` string are skipped unless you pass `--include-encrypted-vars`; they are tagged `(inline)`.
+A whole-file vault hides its key names from `grep`. `find-keys` decrypts each file in memory, so it shows those names to anyone who has the password. Pilfer has no value search, which would let you guess a secret; `pilfer get` reads one value by its exact key name. Files open in a session are read from their plaintext and tagged `(open)`. Keys whose value is an inline `!vault` string are skipped unless you pass `--include-encrypted-vars`; they are tagged `(inline)`.
+
+### Read a value
+
+`pilfer get KEY` prints one value, found the way `update` finds it. It is for piping the secret into another command, so it never lands in your shell history, a file or a terminal:
+
+```bash
+pilfer get db_password | psql ...
+PGPASSWORD="$(pilfer get db_password)" psql ...
+pilfer get --file inventory/group_vars/prod/secrets.yml db_password | some-command
+```
+
+- On a terminal, `get` refuses to print and reads no password: it would show the secret on screen. Pipe it, or pass `--show`, which prints the value followed by a newline.
+- When stdout is a pipe or a file, the value is written exactly as stored, with no trailing newline.
+- Only a single value is printed. A string is its exact text; a number or boolean is written as YAML reads it back (`5432`, `1.5`, `true`). A mapping, a list, null and an empty string are refused, and the message does not show the value.
+- `--file`, `--include-encrypted-vars` and the vault options behave as for `update`: several files holding the key are listed and need `--file FILE`, an inline `!vault` value needs `--include-encrypted-vars`, and a file open in a session, a path touching an anchor, alias or `<<` merge, or a file that might hold the key but cannot be read is refused.
+- The value is decrypted in memory only and never written to a file or to stderr. `get` changes nothing in the tree.
+- Exit status: 0 printed, 1 refused, not found or failed, 2 usage error. It exits 141 if its output pipe closes early.
 
 ### Update a value you cannot place
 
@@ -365,7 +383,7 @@ Without `--install` the script prints to stdout. It completes commands, options 
 
 ### For AI agents
 
-`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find and change secrets with `find-keys`, `update` and `set`, without printing values. Install it where your agent reads skills:
+`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find and change secrets with `find-keys`, `update` and `set`, without printing values. It allows one use of `get`: piping a value into another command's stdin. Install it where your agent reads skills:
 
 ```bash
 mkdir -p ~/.agents/skills/pilfer && pilfer agent-guide > ~/.agents/skills/pilfer/SKILL.md

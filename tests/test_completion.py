@@ -18,7 +18,7 @@ import _ansible_isolation  # noqa: F401
 
 from pilfer.cli import _build_argument_parser, main
 
-COMMANDS = ("open", "close", "find-keys", "set", "update", "rekey", "completion")
+COMMANDS = ("open", "close", "find-keys", "get", "set", "update", "rekey", "completion")
 
 
 def _script(shell: str) -> str:

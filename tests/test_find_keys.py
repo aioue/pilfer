@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import pty
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -561,6 +563,252 @@ class TestUpdate(FindKeysBase):
         self.assertEqual(code, 1)
         self.assertIn("open in a pilfer session", err)
         self.assertEqual(self._main("close", "-p", str(self.password))[0], 0)
+
+
+GET_VALUES = (
+    "str_plain: hello world\n"
+    'padded: "line one\\nunicode \u2603 caf\u00e9\\n"\n'
+    "port: 5432\n"
+    "flag: true\n"
+    "off: no\n"
+    "ratio: 1.5\n"
+    "quoted_number: '007'\n"
+    "nothing: null\n"
+    "empty:\n"
+    "blank: ''\n"
+    "spaces: '  '\n"
+    "mapping:\n  inner: MAPPING-SECRET\n"
+    "items:\n  - LIST-SECRET\n  - two\n"
+    "nest:\n  a:\n    b:\n      c: deep-secret\n"
+    "users:\n  - name: alice\n    password: pw-alice\n  - name: bob\n    password: pw-bob\n"
+    "'a':\n  'x.y': dotted-secret\n"
+    "tail: done\n"
+)
+_ROOT = Path(__file__).resolve().parent.parent
+
+
+class _Stdout:
+    """A stdout stand-in with a byte stream and no terminal, like a pipe."""
+
+    def __init__(self) -> None:
+        self.buffer = io.BytesIO()
+
+    def isatty(self) -> bool:
+        return False
+
+    def write(self, text: str) -> int:
+        return self.buffer.write(text.encode())
+
+    def flush(self) -> None:
+        pass
+
+
+class TestGet(FindKeysBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.vault = self._encrypt(GET_VALUES)
+        self.before = self.vault.read_bytes()
+
+    def _tree(self, root: Path) -> dict:
+        return {
+            str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+            for path in sorted(root.rglob("*"))
+        }
+
+    def _get(self, *args: str, password: bool = True):
+        """Run get with a pipe for stdout. Returns (code, stdout bytes, stderr)."""
+        argv = ["get", *(["-p", str(self.password)] if password else []), *args]
+        tree = self._tree(self.directory)
+        out, err = _Stdout(), io.StringIO()
+        with mock.patch.object(sys, "stdout", out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        self.assertEqual(self._tree(self.directory), tree, "get changed the tree")
+        return code, out.buffer.getvalue(), err.getvalue()
+
+    def _child(self, *args: str, show: bool = False):
+        """Run pilfer get as a child whose stdout is a terminal. Returns (code, output, stderr)."""
+        master, slave = pty.openpty()
+        argv = [
+            sys.executable,
+            str(_ROOT / "pilfer.py"),
+            "get",
+            *(["--show"] if show else []),
+            *args,
+        ]
+        try:
+            child = subprocess.Popen(
+                argv,
+                cwd=self.directory,
+                stdin=subprocess.DEVNULL,
+                stdout=slave,
+                stderr=subprocess.PIPE,
+            )
+        finally:
+            os.close(slave)
+        chunks = []
+        try:
+            while True:
+                try:
+                    data = os.read(master, 4096)
+                except OSError:  # EIO: the child closed its end
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+        finally:
+            os.close(master)
+        _, err = child.communicate(timeout=60)
+        return child.returncode, b"".join(chunks), err.decode()
+
+    def test_piped_string_is_exact_bytes_without_a_newline(self) -> None:
+        code, out, err = self._get("str_plain")
+        self.assertEqual((code, out, err), (0, b"hello world", ""))
+        # --show changes nothing when stdout is not a terminal.
+        self.assertEqual(self._get("--show", "str_plain"), (0, b"hello world", ""))
+
+    def test_trailing_newline_and_unicode_round_trip(self) -> None:
+        code, out, err = self._get("padded")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "line one\nunicode \u2603 caf\u00e9\n".encode())
+        self.assertEqual(self._get("quoted_number")[1], b"007")
+
+    def test_numbers_and_booleans_print_as_yaml_reads_them(self) -> None:
+        for key, expected in (("port", b"5432"), ("flag", b"true"), ("off", b"false")):
+            with self.subTest(key=key):
+                self.assertEqual(self._get(key), (0, expected, ""))
+        code, out, err = self._get("ratio")
+        self.assertEqual((code, out, err), (0, b"1.5", ""))
+
+    def test_nested_and_indexed_and_dotted_paths(self) -> None:
+        for key, expected in (
+            ("nest.a.b.c", b"deep-secret"),
+            ("users[1].password", b"pw-bob"),
+            ("users[0].name", b"alice"),
+            ("a['x.y']", b"dotted-secret"),
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(self._get(key), (0, expected, ""))
+
+    def test_mapping_list_and_null_are_refused_without_the_value(self) -> None:
+        for key in ("mapping", "items", "nothing", "empty"):
+            with self.subTest(key=key):
+                code, out, err = self._get(key)
+                self.assertEqual((code, out), (1, b""))
+                self.assertIn(key, err)
+                for secret in ("MAPPING-SECRET", "LIST-SECRET"):
+                    self.assertNotIn(secret, err)
+
+    def test_an_empty_string_is_refused_but_whitespace_prints(self) -> None:
+        # An empty secret piped into a command fails somewhere less obvious.
+        code, out, err = self._get("blank")
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn("blank is empty", err)
+        self.assertEqual(self._get("spaces"), (0, b"  ", ""))
+
+    def test_a_path_starting_with_an_index_is_refused(self) -> None:
+        code, out, err = self._get("[0]")
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn("list index", err)
+
+    def test_several_files_are_refused_and_file_picks_one(self) -> None:
+        self._encrypt("tail: other\n", "other.yml")
+        code, out, err = self._get("tail")
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn("is in 2 files", err)
+        self.assertIn("--file", err)
+        self.assertIn("other.yml", err)
+        self.assertEqual(self._get("--file", "other.yml", "tail"), (0, b"other", ""))
+        self.assertEqual(self._get("--file", "secrets.yml", "tail"), (0, b"done", ""))
+
+    def test_missing_key_is_not_found(self) -> None:
+        code, out, err = self._get("nope.key")
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn("not found in any vault file", err)
+        self.assertNotIn("pilfer set", err)  # get creates nothing, so there is nothing to suggest
+
+    def test_inline_value_needs_the_flag(self) -> None:
+        self._inline()
+        code, out, err = self._get("api.token")
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn("pass --include-encrypted-vars to read it", err)
+        self.assertNotIn(INLINE_SECRET, err)
+        code, out, err = self._get("--include-encrypted-vars", "api.token")
+        self.assertEqual((code, out, err), (0, INLINE_SECRET.encode(), ""))
+        # The flag does not change what a whole-file key gives.
+        self.assertEqual(self._get("--include-encrypted-vars", "tail")[1], b"done")
+
+    def test_a_file_open_in_a_session_is_refused(self) -> None:
+        self.assertEqual(self._main("open", "-p", str(self.password))[0], 0)
+        code, out, err = self._get("tail")
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn("open in a pilfer session", err)
+        self.assertNotIn("done", err.replace("pilfer session", ""))
+        self.assertEqual(self._main("close", "-p", str(self.password))[0], 0)
+
+    def test_a_terminal_without_show_is_refused_before_any_password_loads(self) -> None:
+        marker = self.directory / "password-ran"
+        script = self.directory / "password.sh"
+        script.write_text(f"#!/bin/sh\ntouch '{marker}'\necho '{PASSWORD}'\n", encoding="utf-8")
+        os.chmod(script, 0o700)
+        before = self._tree(self.directory)
+        code, out, err = self._child("-p", str(script), "str_plain")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(out, b"", "something was printed to the terminal")
+        self.assertIn("pass --show", err)
+        self.assertNotIn("hello world", err)
+        self.assertFalse(marker.exists(), "the password script ran")
+        self.assertEqual(self._tree(self.directory), before)
+
+    def test_a_terminal_with_show_prints_the_value_and_a_newline(self) -> None:
+        code, out, err = self._child("-p", str(self.password), "str_plain", show=True)
+        self.assertEqual(code, 0, err)
+        # A pty turns \n into \r\n on output.
+        self.assertEqual(out.replace(b"\r\n", b"\n"), b"hello world\n")
+        self.assertNotIn("hello", err)
+
+    def test_the_tree_is_unchanged_and_nothing_is_left_behind(self) -> None:
+        project = self.directory / "proj"
+        project.mkdir()
+        (project / "secrets.yml").write_bytes(self.vault.read_bytes())
+        (project / "inline.yml").write_bytes(self._inline().read_bytes())
+        os.chdir(project)
+        project_tree, parent_tree = self._tree(project), self._tree(self.directory)
+        for args in (
+            ("str_plain",),
+            ("--include-encrypted-vars", "api.token"),
+            ("mapping",),
+            ("nope",),
+        ):
+            self._get(*args)
+        self.assertEqual(self._tree(project), project_tree)
+        self.assertEqual(self._tree(self.directory), parent_tree)
+        self.assertEqual((project / "secrets.yml").read_bytes(), self.before)
+
+    def test_a_closed_output_pipe_exits_141_without_a_traceback(self) -> None:
+        class Closed(_Stdout):
+            def __init__(self) -> None:
+                super().__init__()
+                self.buffer = mock.Mock()
+                self.buffer.write.side_effect = BrokenPipeError
+
+        err = io.StringIO()
+        with (
+            mock.patch.object(sys, "stdout", Closed()),
+            contextlib.redirect_stderr(err),
+            mock.patch("pilfer.cli._silence_closed_pipe"),
+        ):
+            code = main(["get", "-p", str(self.password), "str_plain"])
+        self.assertEqual(code, 141)
+        self.assertNotIn("hello world", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+
+    def test_help(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as caught:
+            main(["get", "--help"])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn("Usage: pilfer get [OPTIONS] KEY", out.getvalue())
+        self.assertIn("--show", out.getvalue())
 
 
 class TestUpdateHardening(FindKeysBase):

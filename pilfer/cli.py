@@ -262,6 +262,33 @@ update" and writes nothing.
 Exit status: 0 done (or unchanged), 1 refused or failed, 2 usage error.
 """
 
+_GET_EXAMPLES = """
+Examples:
+  pilfer get db_password | psql ...         pipe the value into a command
+  PGPASSWORD="$(pilfer get db_password)" psql ...
+  pilfer get aws.prod.secret_key
+  pilfer get db_password --file inventory/group_vars/prod/secrets.yml
+  pilfer get --include-encrypted-vars api.token | some-command
+  pilfer get --show db_password             print to the terminal, with a newline
+"""
+
+_GET_NOTES = """
+Get finds the file that holds KEY exactly as 'pilfer update' does: it lists the
+files and asks for --file when several hold it, and it refuses a missing key, a
+file it could not read that might hold the key, a file open in a pilfer session,
+and a path that touches a YAML anchor, alias or << merge.
+The value is decrypted in memory and written to stdout. Nothing is written to
+disk and the tree is not changed.
+On a terminal get refuses to print, and reads no password, unless you pass
+--show; --show then adds a newline. When stdout is a pipe or file the value is
+written exactly as stored, with no trailing newline.
+Only a single value is printed: a string as its exact text, a number or boolean
+as YAML writes it (5432, 1.5, true). A mapping, a list, null and an empty string
+are refused.
+
+Exit status: 0 printed, 1 refused or failed, 2 usage error, 141 output closed.
+"""
+
 _REKEY_EXAMPLES = """
 Examples:
   pilfer rekey --dry-run \\
@@ -394,7 +421,7 @@ _DEFAULT_PASSWORD_HELP = (
 
 
 def _build_argument_parser():
-    """Build the pilfer CLI parser (commands: open, close, status, find-keys, set, update, rekey, completion, agent-guide)."""
+    """Build the pilfer CLI parser (commands: open, close, status, find-keys, get, set, update, rekey, completion, agent-guide)."""
     parser = _Parser(
         prog="pilfer",
         description="Decrypt Ansible vault files in a project, edit them, then re-encrypt.",
@@ -607,6 +634,34 @@ def _build_argument_parser():
     )
     _add_vault_options(update_parser, _DEFAULT_PASSWORD_HELP)
 
+    get_parser = command(
+        "get",
+        "Print one value, for piping into a command",
+        "Print the value of an existing key, found in whichever vault file holds it.",
+        "[OPTIONS] KEY",
+        _GET_EXAMPLES,
+        _GET_NOTES,
+    )
+    get_parser.add_argument(
+        "key", metavar="KEY", help="Name or path of the key, such as aws.prod.secret_key"
+    )
+    completion.mark_file(
+        get_parser.add_argument(
+            "--file", metavar="FILE", help="Only look in this vault file, to pick between several"
+        )
+    )
+    get_parser.add_argument(
+        "--include-encrypted-vars",
+        action="store_true",
+        help="Also read inline !vault values",
+    )
+    get_parser.add_argument(
+        "--show",
+        action="store_true",
+        help="Allow printing to a terminal (adds a trailing newline there)",
+    )
+    _add_vault_options(get_parser, _DEFAULT_PASSWORD_HELP)
+
     rekey_parser = command(
         "rekey",
         "Change the vault password across the tree",
@@ -772,9 +827,11 @@ def _main(argv=None):
             return completion.run_completion(args, parser)
         if args.action == "agent-guide":
             return _run_agent_guide()
-        if args.action in ("find-keys", "update"):
+        if args.action in ("find-keys", "update", "get"):
             if args.action == "find-keys":
                 return find_keys.run_find_keys(args)
+            if args.action == "get":
+                return find_keys.run_get(args)
             return find_keys.run_update(args)
         with project_session_lock():
             if args.action == "open":

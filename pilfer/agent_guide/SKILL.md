@@ -1,13 +1,13 @@
 ---
 name: pilfer
-description: Find, update and rotate Ansible Vault secrets in a project that has pilfer installed, without printing or writing plaintext. Use when asked to edit, look up or change a vault value.
+description: Find, update, rotate and pipe Ansible Vault secrets in a project that has pilfer installed, without writing plaintext to disk or into your output. Use when asked to edit, look up or change a vault value.
 ---
 
 # pilfer
 
 pilfer edits Ansible Vault files. Use it for every vault task. Do not run `pilfer open`, `pilfer close`, `ansible-vault view`, `ansible-vault decrypt` or `ansible-vault edit`: they put plaintext on disk or in your output.
 
-Never read a decrypted file, print a value or put one in a command line, a file you write or your own reply.
+Never read a decrypted file, print a value or put one in a command line, a file you write or your own reply. The one exception is `pilfer get`, below.
 
 ## Find a key
 
@@ -60,6 +60,20 @@ Key paths use Jinja syntax: `db_password`, `a.b.c`, `users[0].password`, `a['dot
 - A file could not be read or decrypted, or a directory listed, and might hold the key: `update` refuses and names it. Fix it or pass `--file FILE`.
 - The file is open in a session: see below.
 
+## Pipe a value into a command
+
+`pilfer get` prints one value. Your only allowed use is piping it into another command's stdin:
+
+```bash
+pilfer get db_password | some-command
+```
+
+- Never pass `--show`, never redirect it to a file, never put it in a command-line argument or `$(...)`, and never pipe it into anything that prints it (`cat`, `echo`, `tee`, `head`, a pager) or into your own output.
+- Never use it to "check" a value. To see whether a key exists, use `find-keys`.
+- It finds the key as `update` does (same `--file`, `--include-encrypted-vars` and vault options, and the same refusals), so use `find-keys` first if you do not know the file.
+- On a terminal it refuses to print. Piped, it writes the exact value with no trailing newline. It prints only a string, number or boolean; a mapping, list, null or empty string is refused (exit 1). A string prints as its exact text, a number or boolean as YAML writes it (`5432`, `true`).
+- If the command it feeds needs the value in an argument or a file, tell the user instead of working around it.
+
 ## Sessions
 
 `pilfer status` says whether a session holds plaintext on disk. `--json` prints `open`, `incomplete`, `orphaned` and `files`; `open: true` with no files means nothing holds plaintext. A leftover `.vault/` with no session list is reported as an orphaned session. That check looks only at leftover `.vault/` backups, not plaintext sidecars. It needs no password and prints no values.
@@ -73,7 +87,7 @@ There is no terminal. `-J` and `--vault-id LABEL@prompt` fail at once instead of
 - Use `-p FILE` or `--vault-id LABEL@FILE`.
 - Without either, pilfer uses `vault_password_file` or `vault_identity_list` from `ansible.cfg` or the `ANSIBLE_VAULT_*` variables.
 - Then it tries `~/.ansible-vault/.vault-file`, `.vault_password`, `vault_password_file` and `../../vault_password_file`, read as plain password files.
-- Pilfer loads passwords as `ansible-vault` does, so a `vault_password_file` script named by the project's `ansible.cfg` runs whenever a command needs a password, even with `-p`. Do not run `find-keys`, `update` or `set` in a clone nobody has reviewed. (`status`, `agent-guide` and `completion` load no password.)
+- Pilfer loads passwords as `ansible-vault` does, so a `vault_password_file` script named by the project's `ansible.cfg` runs whenever a command needs a password, even with `-p`. Do not run `find-keys`, `get`, `update` or `set` in a clone nobody has reviewed. (`status`, `agent-guide` and `completion` load no password.)
 - If none exists, ask the user for one. Do not guess a path or write a password to disk.
 
 ## Rotate the vault password

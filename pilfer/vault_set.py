@@ -633,10 +633,14 @@ def _check_value(key: str, value: str) -> None:
         raise PilferError(f"refusing a value for {_clip(key)} that contains NUL")
 
 
-@locked_by_path
-def _update_inline(path: Path, keypath: list, value: str, vault: VaultLib, check_only: bool) -> str:
+def _inline_span(path: Path, original: bytes, keypath: list):
+    """The `key: !vault |` span for keypath in an inline-vault file's bytes.
+
+    Shared by update (to rewrite it) and get (to read it). Refuses a key that is
+    not exactly one inline !vault value, a value under a shared anchor, and a form
+    that is not a `!vault |` block. Messages never carry a value.
+    """
     shown = shown_path(keypath)
-    original = _read_unopened(path)
     try:
         text, documents = compose(original)
     except ValueError as exc:
@@ -662,7 +666,14 @@ def _update_inline(path: Path, keypath: list, value: str, vault: VaultLib, check
     if len(spans) != 1:
         # `key: !vault "..."` and list items have no `!vault |` block to rewrite.
         raise PilferError(f"{shown} in {path} is not in the `!vault |` block form pilfer rewrites")
-    span = spans[0]
+    return spans[0]
+
+
+@locked_by_path
+def _update_inline(path: Path, keypath: list, value: str, vault: VaultLib, check_only: bool) -> str:
+    shown = shown_path(keypath)
+    original = _read_unopened(path)
+    span = _inline_span(path, original, keypath)
     try:
         current = vault.decrypt(span.ciphertext)
     except Exception:
@@ -731,3 +742,85 @@ def read_value(key: str) -> str:
         # The exception text quotes the offending byte.
         raise PilferError(f"value for {_clip(key)} on stdin is not UTF-8") from None
     return value.removesuffix("\n").removesuffix("\r") if value.endswith("\n") else value
+
+
+def _scalar_text(node: yaml.Node, shown: str) -> bytes:
+    """The text of a scalar node as YAML would read it back, UTF-8 encoded.
+
+    A string is its exact text; an int, float or bool is rendered the way YAML
+    writes it (5432, 1.5, true). Null, a mapping, a list and any other type are
+    refused, and the message never carries the value.
+    """
+    if isinstance(node, yaml.MappingNode):
+        raise PilferError(f"{shown} is a mapping, not a single value")
+    if isinstance(node, yaml.SequenceNode):
+        raise PilferError(f"{shown} is a list, not a single value")
+    loader = _SetLoader("")
+    try:
+        value = loader.construct_object(node)
+    except Exception:
+        # Never the cause: a constructor error can quote the scalar.
+        raise PilferError(f"{shown} is not a string, number or boolean") from None
+    finally:
+        loader.dispose()
+    if isinstance(value, str):
+        return value.encode("utf-8")
+    if isinstance(value, bool):
+        return b"true" if value else b"false"
+    if isinstance(value, int):
+        return str(value).encode("ascii")
+    if isinstance(value, float):
+        # The SafeDumper's own float form (1.5, 1.0e+20, .inf): read back as a float.
+        return yaml.safe_dump(value).splitlines()[0].encode("ascii")
+    if value is None:
+        raise PilferError(f"{shown} is null, not a value")
+    raise PilferError(f"{shown} is not a string, number or boolean")
+
+
+def read_whole_file_value(path: str | os.PathLike, key: str, vault: VaultLib) -> bytes:
+    """The scalar at a key path in a whole-file vault, decrypted in memory only.
+
+    Same location rules and refusals as set_keys (a shared anchor, alias or
+    << merge, a duplicate key, a list index out of range). Nothing is written.
+    """
+    path = Path(path)
+    keypath = parse_key_path(key)
+    shown = shown_path(keypath)
+    try:
+        normalized = normalize_whole_file_vault(_read_closed_vault(path))
+        try:
+            text = vault.decrypt(normalized).decode("utf-8")
+        except UnicodeDecodeError:
+            raise PilferError(f"{path} did not decrypt to UTF-8") from None
+        except Exception:
+            raise PilferError(f"could not decrypt {path} with this vault password") from None
+        try:
+            root = yaml.compose(text, Loader=_SetLoader)
+        except Exception:
+            raise PilferError("vault plaintext is not a single valid YAML document") from None
+        if not isinstance(root, yaml.MappingNode | None):
+            raise PilferError("vault plaintext is not a YAML mapping")
+        _, _, node, _ = _locate(root, keypath)
+        if node is None:
+            raise PilferError(f"{shown} does not exist")
+        if _shared_on_path(root, keypath):
+            raise PilferError(_SHARED_MESSAGE.format(shown=shown))
+        return _scalar_text(node, shown)
+    except OSError as exc:
+        raise PilferError(_os_error_detail(exc, path)) from None
+
+
+def read_inline_value(path: str | os.PathLike, key: str, vault: VaultLib) -> bytes:
+    """The decrypted text of one inline `key: !vault |` value, in memory only."""
+    path = Path(path)
+    keypath = parse_key_path(key)
+    try:
+        span = _inline_span(path, _read_unopened(path), keypath)
+        try:
+            return vault.decrypt(span.ciphertext)
+        except Exception:
+            raise PilferError(
+                f"could not decrypt {shown_path(keypath)} in {path} with this vault password"
+            ) from None
+    except OSError as exc:
+        raise PilferError(_os_error_detail(exc, path)) from None
