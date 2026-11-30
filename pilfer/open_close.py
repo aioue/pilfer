@@ -475,21 +475,33 @@ def _recrypt_whole_file(
     # read_no_follow: a FIFO or link planted as the backup, hash or target must
     # fail the close, not block it.
     old_encrypted_data = read_no_follow(encrypted_backup, "backup")
-    old_hash = read_no_follow(hash_path, "hash backup").decode("utf-8", "replace").strip()
     new_data_bytes = read_no_follow(vaulted_file_path, "vault file")
+    # The target still is the backup ciphertext: an interrupted close already
+    # wrote it back, or an open was killed after writing the backup and before
+    # the hash. Checked before the hash is read, because that open left none.
+    if is_whole_file_vault(new_data_bytes) and normalize_whole_file_vault(
+        new_data_bytes
+    ) == normalize_whole_file_vault(old_encrypted_data):
+        return False
+    old_hash = read_no_follow(hash_path, "hash backup").decode("utf-8", "replace").strip()
 
     if old_hash != sha256_hex(new_data_bytes):
         if is_whole_file_vault(new_data_bytes):
             normalized = normalize_whole_file_vault(new_data_bytes)
-            # Interrupted close already wrote ciphertext - treat as done.
-            if normalized == normalize_whole_file_vault(old_encrypted_data):
-                return False
             if not decrypts(vault, normalized):
                 raise PilferError(
                     "File is already vault-encrypted but not with the session password; "
                     "refusing to continue"
                 )
             print(f"ℹ️  Already re-encrypted (retrying close): {safe_text(vaulted_file_path)}")
+            # Open left the file 0600; put back the recorded mode and group.
+            publish_vault(
+                vaulted_file_path,
+                new_data_bytes,
+                expected=new_data_bytes,
+                action="close",
+                restore=restore or {},
+            )
             return True
         # The secret that decrypts the backup, under its vault-id label (a 1.2
         # header stays 1.2), as ansible-vault edit does.
@@ -533,22 +545,23 @@ def _recrypt_inline_file(
     """
     validate_target_path(vaulted_file_path, cwd)
 
+    backup = read_no_follow(encrypted_backup_path(vaulted_file_path), "backup")
+    current = read_no_follow(vaulted_file_path, "vault file")
+    # The working copy still is the backup ciphertext: an interrupted close
+    # already wrote it back, or an open was killed after writing the backup and
+    # before the hash. Checked before the hash is read, because that open left none.
+    if current == backup:
+        return False
     old_hash = (
         read_no_follow(hash_backup_path(vaulted_file_path), "hash backup")
         .decode("utf-8", "replace")
         .strip()
     )
-    backup = read_no_follow(encrypted_backup_path(vaulted_file_path), "backup")
-    current = read_no_follow(vaulted_file_path, "vault file")
 
     if old_hash == sha256_hex(current):
         publish_vault(
             vaulted_file_path, backup, expected=current, action="close", restore=restore or {}
         )
-        return False
-
-    # Interrupted close: working copy already matches backup ciphertext.
-    if current == backup:
         return False
 
     meta = json.loads(read_no_follow(inline_meta_path(vaulted_file_path), "inline metadata"))
@@ -579,6 +592,10 @@ def _recrypt_inline_file(
                 raise SecretLineDeleted(removed_like[0], span_id)
         print(
             f"⏭️  Already re-encrypted inline file (retrying close): {safe_text(vaulted_file_path)}"
+        )
+        # Open left the file 0600; put back the recorded mode and group.
+        publish_vault(
+            vaulted_file_path, current, expected=current, action="close", restore=restore or {}
         )
         return True
 
@@ -673,12 +690,9 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
         kind = entry.get("kind", "file")
         try:
             restore = {k: entry[k] for k in ("mode", "gid") if k in entry}
-            if kind == "inline":
-                if _recrypt_inline_file(
-                    path, vault, cwd, confirm_delete=confirm_delete, restore=restore
-                ):
-                    modified_count += 1
-            elif not os.path.lexists(path):
+            # Checked before the kind dispatch: an inline file deleted while open
+            # would otherwise fail validate_target_path on every retry.
+            if not os.path.lexists(path):
                 # Deleted while open: drop it on request, or say how to get out.
                 if not confirm_delete:
                     raise PilferError(
@@ -687,6 +701,11 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
                         "to drop it from the session"
                     )
                 print(f"Dropped deleted file from the session: {safe_text(path)}")
+            elif kind == "inline":
+                if _recrypt_inline_file(
+                    path, vault, cwd, confirm_delete=confirm_delete, restore=restore
+                ):
+                    modified_count += 1
             elif _recrypt_whole_file(path, vault, cwd, restore):
                 modified_count += 1
             # Persist session removal before deleting backups so a crash mid-close

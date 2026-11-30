@@ -1781,6 +1781,99 @@ class TestInlineVault(ProjectDirTest):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["kind"], "file")
 
+    def test_deleted_inline_file_closes_with_confirm_delete(self):
+        self._write_vars_file(("db_password", b"super-secret"))
+        self.assertEqual(self._run("open").returncode, 0)
+        os.remove("group_vars.yml")
+        refused = self._run("close")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("was deleted while open", refused.stderr + refused.stdout)
+        closed = self._run("close", confirm_delete=True)
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertIn("Dropped deleted file", closed.stdout)
+        self.assertFalse(os.path.exists("vaultedFileList.json"))
+        self.assertFalse(os.path.exists(".vault"))
+
+    def _killed_between_backup_writes(self, name, kind, original):
+        """The state an open killed after writing `encrypted` and before `hash` leaves."""
+        with open(name, "wb") as f:
+            f.write(original)
+        backup = pilfer_open_close.encrypted_backup_path(name)
+        os.makedirs(os.path.dirname(backup))
+        with open(backup, "wb") as f:
+            f.write(original)
+        with open("vaultedFileList.json", "w") as f:
+            json.dump({"version": 3, "entries": [{"path": name, "kind": kind}]}, f)
+        closed = self._run("close", include_encrypted_vars=False)
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        with open(name, "rb") as f:
+            self.assertEqual(f.read(), original)
+        self.assertFalse(os.path.exists("vaultedFileList.json"))
+        self.assertFalse(os.path.exists(".vault"))
+
+    def test_close_clears_whole_file_killed_before_hash_backup(self):
+        self._killed_between_backup_writes(
+            "whole.yml", "file", self.vault.encrypt(b"secret_key: hunter2\n")
+        )
+
+    def test_close_clears_inline_file_killed_before_hash_backup(self):
+        self._killed_between_backup_writes(
+            "inline.yml", "inline", self._write_vars_file(("db_password", b"hunter2"))
+        )
+
+    def _write_nested_passwords(self):
+        blocks = []
+        for parent, value in (("db", b"db-secret"), ("api", b"api-secret")):
+            body = encrypt_string_yaml(self.vault, "password", value)
+            blocks.append(f"{parent}:\n" + "".join(f"  {ln}\n" for ln in body.splitlines()))
+        with open("group_vars.yml", "w", encoding="utf-8") as f:
+            f.write("---\n" + "".join(blocks))
+        with open("group_vars.yml", "rb") as f:
+            return f.read()
+
+    def test_deleting_one_of_two_same_named_secrets_closes(self):
+        self._write_nested_passwords()
+        self.assertEqual(self._run("open").returncode, 0)
+        with open("group_vars.yml") as f:
+            lines = f.readlines()
+        # Delete the api password line only (its marker comment is on that line).
+        api = next(i for i, ln in enumerate(lines) if ln.startswith("api:"))
+        del lines[api + 1]
+        with open("group_vars.yml", "w") as f:
+            f.writelines(lines)
+        refused = self._run("close")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("cannot close (secret line deleted)", refused.stderr + refused.stdout)
+        closed = self._run("close", confirm_delete=True)
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertEqual(self._stored(), [b"db-secret"])
+
+    def test_same_named_key_with_only_its_marker_removed_still_refuses(self):
+        self._write_nested_passwords()
+        self.assertEqual(self._run("open").returncode, 0)
+        with open("group_vars.yml") as f:
+            text = f.read()
+        marker = text.index("  # pilfer:vault:1")
+        with open("group_vars.yml", "w") as f:
+            f.write(text[:marker] + text[marker:].replace("  # pilfer:vault:1", "", 1))
+        closed = self._run("close", confirm_delete=True)
+        self.assertNotEqual(closed.returncode, 0)
+        self.assertIn("marker missing", closed.stdout + closed.stderr)
+        self.assertTrue(os.path.isfile("vaultedFileList.json"))
+
+    def test_inline_file_with_every_secret_deleted_gets_its_mode_back(self):
+        self._write_vars_file(("db_password", b"super-secret"))
+        os.chmod("group_vars.yml", 0o644)
+        self.assertEqual(self._run("open").returncode, 0)
+        self.assertEqual(stat.S_IMODE(os.stat("group_vars.yml").st_mode), 0o600)
+        with open("group_vars.yml") as f:
+            kept = [ln for ln in f.readlines() if "db_password" not in ln]
+        with open("group_vars.yml", "w") as f:
+            f.writelines(kept)
+        closed = self._run("close", confirm_delete=True)
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        self.assertEqual(stat.S_IMODE(os.stat("group_vars.yml").st_mode), 0o644)
+
 
 class TestDiscoveryOptimizations(ProjectDirTest):
     """Header-only classify, extension gates, and include-encrypted-vars coverage."""

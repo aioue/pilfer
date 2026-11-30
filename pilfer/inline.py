@@ -682,11 +682,16 @@ def format_encrypted_block(
 
 def _yaml_key_present(content: bytes, var_name: str) -> bool:
     """True if a YAML key `var_name:` still exists in content."""
+    return _yaml_key_count(content, var_name) > 0
+
+
+def _yaml_key_count(content: bytes, var_name: str) -> int:
+    """How many YAML keys `var_name:` content holds, at any depth (by name only)."""
     pattern = re.compile(
         rb"^[ \t]*" + re.escape(var_name.encode("utf-8")) + rb"\s*:",
         re.MULTILINE,
     )
-    return pattern.search(content) is not None
+    return len(pattern.findall(content))
 
 
 def _hash_text_matches(text: str, plain_hash: str) -> bool:
@@ -894,11 +899,14 @@ def recrypt_inline_content(
                 typed_notes.append((stored_name, marked.yaml_type))
 
     missing = set(records) - seen_ids
+    # Keys of one name under different parents: a deleted one is not "still
+    # there" just because a surviving marker's key shares its name.
+    kept = collections.Counter(var_name_from_prefix(records[i]["line_prefix"]) for i in seen_ids)
     removed_vars: list[str] = []
     for span_id in sorted(missing):
         record = records[span_id]
         name = var_name_from_prefix(record["line_prefix"])
-        if _yaml_key_present(content, name):
+        if _yaml_key_count(content, name) > kept[name]:
             raise MarkerMissingSecretPresent(name, span_id)
         plaintext = _original_plaintext_from_record(record, vault)
         if plaintext is None:
