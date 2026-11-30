@@ -28,9 +28,9 @@ pilfer find-keys --json '*token*'
 - `-l` prints only file names. It cannot be combined with `--json`.
 - `--json` prints one object per line: `file`; `key`, the last name; `path`, the names and list indexes from the file root; `kind`, `file` or `inline`; `open`, true when read from an open session; `vault_id`, `default` for no label.
 - Text output escapes characters Python treats as non-printable; `--json` uses JSON escapes.
-- Keys that are inline `!vault` strings are skipped unless you pass `--include-encrypted-vars`.
+- Keys that are inline `!vault` strings are skipped unless you pass `--include-encrypted-vars`. Inline values are read only from `.yml`, `.yaml`, `.json` and extensionless files; a whole-file vault can have any name. `get` and `update` read an inline value in a file of another name when you name it with `--file FILE`.
 - Exit status: 0 a key matched, 1 none matched, 2 an error. An unreadable possible vault file, or a directory that could not be listed, is an error (exit 2); unreadable non-vault files only warn (a file over 64 MiB counts as unreadable only if its first 64 MiB holds `$ANSIBLE_VAULT;` or a pilfer marker). A vault header is recognised by `$ANSIBLE_VAULT` alone, as Ansible does. It exits 141 if its output pipe closes early.
-- With `--include-encrypted-vars`, `find-keys` warns about `!vault` values other than `key: !vault |` blocks: list items, flow values, `|-`, `|+` and `>` blocks, and JSON `__ansible_vault` values; their keys are not searched. `rekey` refuses while any exist, and refuses a whole-file vault whose plaintext holds inline vault values.
+- With `--include-encrypted-vars`, `find-keys` warns about `!vault` values other than `key: !vault |` blocks: list items, flow values, `|-`, `|+` and `>` blocks, and JSON `__ansible_vault` values; their keys are not searched. `rekey` refuses while any exist, and refuses a whole-file vault whose plaintext holds inline vault values. It does not rekey `key: !vault |` blocks in a file of another name (a README, a `.txt`); it prints a note naming those files, so tell the user if one holds real values.
 - A whole-file vault with a binary file name (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed: `rekey` refuses while one is in the tree (use `ansible-vault rekey` or move it out), and `find-keys` and `open` warn. Symlinks are not followed, so `rekey` misses a vault reached only through a symlink to outside the tree.
 
 ## Change a value
@@ -103,9 +103,9 @@ If a session is open, tell the user. Do not run `pilfer close` unless they ask. 
 
 ## Vault password
 
-There is no terminal. `-J` and `--vault-id LABEL@prompt` fail at once instead of waiting.
+There is no terminal. `-J` and `--vault-id LABEL@prompt` fail at once instead of waiting. So does `ask_vault_pass` set in `ansible.cfg` or `ANSIBLE_ASK_VAULT_PASS`, whatever flags you pass: tell the user to turn it off.
 
-- Use `-p FILE` or `--vault-id LABEL@FILE`.
+- Use `-p FILE` or `--vault-id LABEL@FILE`, as separate words: `set` and `update` refuse the attached form `-pFILE`.
 - Without either, pilfer uses `vault_password_file` or `vault_identity_list` from `ansible.cfg` or the `ANSIBLE_VAULT_*` variables.
 - Then it tries `~/.ansible-vault/.vault-file`, `.vault_password`, `vault_password_file` and `../../vault_password_file`, read as plain password files.
 - Pilfer loads passwords as `ansible-vault` does, so a `vault_password_file` script named by the project's `ansible.cfg` runs whenever a command needs a password, even with `-p`. Do not run `find-keys`, `get`, `update` or `set` in a clone nobody has reviewed. (`status`, `agent-guide` and `completion` load no password.)
