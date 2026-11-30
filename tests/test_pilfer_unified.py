@@ -323,6 +323,72 @@ class TestSessionSafety(ProjectDirTest):
         with open("other.yml", "rb") as f:
             self.assertTrue(f.read().startswith(b"$ANSIBLE_VAULT;"))
 
+    def test_close_saves_the_session_list_after_every_closed_file(self):
+        """An interrupt mid-close leaves only the files not yet closed in the list.
+
+        The save is per file, not batched: a batched save would still list file 1
+        after its backups are gone, and the next close would fail on it.
+        """
+        import textwrap
+
+        os.remove("secret.yml")
+        plain = {f"f{i}.yml": f"key{i}: value{i}\n".encode() for i in (1, 2, 3)}
+        for name, data in plain.items():
+            with open(name, "wb") as f:
+                f.write(self.vault.encrypt(data))
+        self.assertEqual(self._run("open").returncode, 0)
+
+        # KeyboardInterrupt is not caught by the close loop's `except Exception`,
+        # so it propagates out of the second file like ctrl-c.
+        wrapper = textwrap.dedent(
+            f"""
+            import sys
+            from unittest import mock
+            sys.path.insert(0, {os.path.dirname(PILFER_SCRIPT)!r})
+            from pilfer import cli
+            from pilfer import open_close
+            real = open_close._recrypt_whole_file
+            calls = []
+            def interrupting(*args, **kwargs):
+                calls.append(args[0])
+                if len(calls) == 2:
+                    raise KeyboardInterrupt
+                return real(*args, **kwargs)
+            with mock.patch.object(open_close, "_recrypt_whole_file", interrupting):
+                sys.exit(cli.main(sys.argv[1:]))
+            """
+        )
+        interrupted = subprocess.run(
+            [sys.executable, "-c", wrapper, "close", "-p", "vault_pass"],
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+        self.assertNotEqual(interrupted.returncode, 0, interrupted.stdout)
+
+        with open("vaultedFileList.json") as f:
+            listed = sorted(os.path.basename(e["path"]) for e in json.load(f)["entries"])
+        self.assertEqual(listed, ["f2.yml", "f3.yml"])
+        with open("f1.yml", "rb") as f:
+            self.assertTrue(f.read().startswith(b"$ANSIBLE_VAULT;"))
+        # File 1's backups are gone; files 2 and 3 still have theirs.
+        backed_up = {
+            os.path.basename(r) for r, _, files in os.walk(".vault") if "encrypted" in files
+        }
+        self.assertEqual(backed_up, {"f2.yml", "f3.yml"})
+        self.assertEqual(sorted(n for n in os.listdir(".") if n.startswith("f1")), ["f1.yml"])
+        for name in ("f2.yml", "f3.yml"):
+            with open(name, "rb") as f:
+                self.assertEqual(f.read(), plain[name])
+
+        closed = self._run("close")
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+        for name, data in plain.items():
+            with open(name, "rb") as f:
+                self.assertEqual(self.vault.decrypt(f.read()), data)
+        self.assertEqual(sorted(os.listdir(".")), ["f1.yml", "f2.yml", "f3.yml", "vault_pass"])
+
     def test_session_holds_no_password_hash(self):
         # pilfer < 2.31 stored an unsalted SHA-256 of the vault password here,
         # far cheaper to guess offline than the vault's own key derivation.
@@ -2330,24 +2396,55 @@ class TestAllowRemovalsAndRekey(ProjectDirTest):
         self.assertIn("pilfer:vault", (blocked.stderr + blocked.stdout).lower())
 
     def test_emoji_messages_have_trailing_space(self):
-        """User-facing emoji prefixes must be followed by a space."""
+        """An emoji in a message the code can print must be followed by a space.
+
+        Several of these emoji are a base character plus U+FE0F (variation
+        selector 16). Terminals disagree on their width: some draw two columns
+        while advancing the cursor one, so a character right after the emoji is
+        drawn over it. The space absorbs that.
+
+        Only string literals count (docstrings excluded), so a comment or
+        docstring edit cannot fail this. An emoji at the very end of a literal,
+        such as the constant part of an f-string before a {value}, fails.
+        """
+        import ast
         import re
 
-        vs16 = "️"
+        vs16 = "\ufe0f"
+        emoji_list = ("🔓", "🔒", "✅", "⏭️", "🔍", "ℹ️", "🔐", "⚠️")
         found = 0
         # Every module: messages print from open_close, rekey and scan too.
         for source in sorted((Path(__file__).resolve().parents[1] / "pilfer").glob("*.py")):
-            text = source.read_text()
-            for emoji in ("🔓", "🔒", "✅", "⏭️", "🔍", "ℹ️", "🔐", "⚠️"):
-                for match in re.finditer(re.escape(emoji), text):
-                    found += 1
-                    rest = text[match.end() :]
-                    rest = rest.removeprefix(vs16)
-                    self.assertTrue(
-                        rest[:1] == " ",
-                        f"{emoji!r} not followed by space in {source.name} near "
-                        f"{text[match.start() : match.start() + 24]!r}",
-                    )
+            tree = ast.parse(source.read_text(), filename=str(source))
+            docstrings = set()
+            for node in ast.walk(tree):
+                if isinstance(
+                    node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+                ):
+                    first = node.body[0] if node.body else None
+                    if (
+                        isinstance(first, ast.Expr)
+                        and isinstance(first.value, ast.Constant)
+                        and isinstance(first.value.value, str)
+                    ):
+                        docstrings.add(id(first.value))
+            # Constant parts of f-strings are ast.Constant children of JoinedStr,
+            # so walking every Constant covers them.
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+                    continue
+                if id(node) in docstrings:
+                    continue
+                text = node.value
+                for emoji in emoji_list:
+                    for match in re.finditer(re.escape(emoji), text):
+                        found += 1
+                        rest = text[match.end() :].removeprefix(vs16)
+                        self.assertTrue(
+                            rest[:1] == " ",
+                            f"{emoji!r} not followed by space in {source.name}:"
+                            f"{node.lineno} near {text[match.start() : match.start() + 24]!r}",
+                        )
         self.assertGreater(found, 0)
 
 
