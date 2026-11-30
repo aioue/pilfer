@@ -171,7 +171,10 @@ def _open_hits(path: str, kind: str, include_inline: bool) -> list[KeyHit] | Non
     if is_whole_file_vault(data):
         return None  # recorded but not yet decrypted: the scan reports it as closed
     if kind == "file":
-        _, documents = compose(data, ansible_fallback=True)
+        try:
+            _, documents = compose(data, ansible_fallback=True)
+        except OpenedFileError:
+            return []  # a vaulted non-YAML file (conf, template, binary) holds no keys
         try:
             label = vault_label(read_capped(encrypted_backup_path(path), "file"))
         except Exception:

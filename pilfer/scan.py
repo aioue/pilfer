@@ -146,13 +146,18 @@ class ProjectScan:
     unreadable: list = field(default_factory=list)
     # Same, for files that cannot be a vault by extension: warned about, not failures.
     unreadable_other: list = field(default_factory=list)
+    # Paths of files with `key: !vault |` blocks whose name is not an Ansible YAML
+    # name, so pilfer does not read them. Only collected with include_encrypted_vars.
+    inline_other_names: list = field(default_factory=list)
 
 
 def _could_hold_vault(name: str) -> bool:
     """Whether a file of this name can be a vault target, by name alone.
 
-    Ansible's YAML extensions (.yml, .yaml, .json by default) and extensionless
-    files. A dotfile with no extension (.env) does not count, but one with a
+    Whole-file vault detection ignores names, but inline `!vault` values are read
+    only from files that pass this test (a README quoting an encrypt_string
+    example is not a target). Ansible's YAML extensions (.yml, .yaml, .json by
+    default) and extensionless files. A dotfile with no extension (.env) does not count, but one with a
     YAML extension (.vault.yml) does. marker_files keeps its own, wider test: a
     marker in any dotfile or extensionless file is orphan evidence, and missing
     one would fail open.
@@ -272,10 +277,22 @@ def scan_project(include_encrypted_vars: bool = False, announce_skips: bool = Tr
             # orphan markers above.
             if name.startswith(TEMP_PREFIX):
                 continue
-            kind = classify_file_bytes(
-                file_path, data, include_encrypted_vars=include_encrypted_vars
-            )
-            inline_scan = include_encrypted_vars and kind != "file"
+            # Inline values count only in Ansible YAML names: a README or doc with
+            # an example `key: !vault |` block must not fail get, update or rekey.
+            # A whole-file vault is still found under any name. Rekey is told about
+            # the other files (inline_other_names) so real values are not missed.
+            # An explicitly named file skips this walk and is classified by content.
+            inline_capable = include_encrypted_vars and _could_hold_vault(name)
+            kind = classify_file_bytes(file_path, data, include_encrypted_vars=inline_capable)
+            if (
+                include_encrypted_vars
+                and not inline_capable
+                and kind is None
+                and VAULT_HEADER_PREFIX in data
+                and find_inline_vault_spans(data)
+            ):
+                result.inline_other_names.append(file_path)
+            inline_scan = inline_capable and kind != "file"
             if kind:
                 result.targets.append({"kind": kind, "path": file_path})
             if inline_scan:
@@ -295,6 +312,18 @@ def describe_skipped_vault_values(scan: ProjectScan) -> str:
     return (
         f"{total} !vault value(s) that Ansible reads are in a form pilfer does not "
         f"handle (it handles `key: !vault |` only): {shown}{more}"
+    )
+
+
+def describe_inline_other_names(scan: ProjectScan) -> str:
+    shown = ", ".join(
+        safe_text(os.path.relpath(path)) for path in sorted(scan.inline_other_names)[:5]
+    )
+    more = " ..." if len(scan.inline_other_names) > 5 else ""
+    return (
+        "pilfer reads inline `!vault` values only from Ansible YAML file names (.yml, .yaml, "
+        f".json, or no extension); these files were not rekeyed: {shown}{more}. "
+        "If they hold real values, rename the file or use ansible-vault."
     )
 
 

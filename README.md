@@ -272,6 +272,8 @@ A vault header is recognised by `$ANSIBLE_VAULT` alone, as Ansible does.
 `close` always re-encrypts session entries (whole-file and inline). The
 `--include-encrypted-vars` flag is only meaningful on `open`.
 
+Inline `!vault` values are read only from `.yml`, `.yaml`, `.json` and extensionless files, so a README that quotes an `encrypt_string` example is left alone. A whole-file vault can have any name. `rekey` prints a note naming any other file that holds `!vault` blocks, because it did not rekey them: rename the file or use `ansible-vault` if they are real.
+
 The opened file is YAML, and `close` reads each value with a YAML parser, so
 what you store is what Ansible would read from that line: `'single quotes'`,
 `"escapes like \u00e9"`, plain text, a `|` block you write yourself, and a

@@ -287,6 +287,16 @@ class TestFindKeysHardening(FindKeysBase):
         self.assertEqual(out.splitlines(), ["secrets.yml: tail"])
         self.assertEqual(err, "")
 
+    def test_a_vaulted_non_yaml_file_is_no_failure_while_a_session_is_open(self) -> None:
+        self._non_yaml_vaults()
+        self.assertEqual(self._main("open", "-p", str(self.password))[0], 0)
+        try:
+            code, out, err = self._find("tail")
+        finally:
+            self._main("close", "-p", str(self.password))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), ["secrets.yml: tail  (open)"])
+
     def test_a_whole_file_vault_that_does_not_decrypt_is_still_a_failure(self) -> None:
         (self.directory / "other.conf").write_bytes(_vault("a-different-password").encrypt(b"x"))
         code, _, err = self._find("tail")
@@ -388,6 +398,62 @@ class TestFindKeysHardening(FindKeysBase):
     def test_files_with_matches_and_json_are_exclusive(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self._find("-l", "--json")
+
+
+class TestInlineNeedsAYamlName(FindKeysBase):
+    """A README quoting an encrypt_string example is no inline target; a vaulted file of any name is."""
+
+    def _readme(self) -> Path:
+        cipher = _vault("some-other-password").encrypt(b"example", vault_id=None)
+        body = "".join(f"          {line}\n" for line in cipher.decode().splitlines())
+        readme = self.directory / "roles" / "db" / "README.md"
+        readme.parent.mkdir(parents=True)
+        readme.write_text(
+            f"Create one with ansible-vault:\n\n```yaml\ndb_password: !vault |\n{body}```\n",
+            encoding="utf-8",
+        )
+        return readme
+
+    def _get_value(self, *args: str):
+        """Run get on an inline key with a pipe for stdout. Returns (code, value or stderr)."""
+        out, err = _Stdout(), io.StringIO()
+        argv = ["get", "-p", str(self.password), "--include-encrypted-vars", *args]
+        with mock.patch.object(sys, "stdout", out), contextlib.redirect_stderr(err):
+            code = main(argv)
+        return code, out.buffer.getvalue().decode() if code == 0 else err.getvalue()
+
+    def test_a_readme_example_does_not_break_find_keys_or_get(self) -> None:
+        self._inline("vars.yml")
+        self._readme()
+        code, out, err = self._find("--include-encrypted-vars")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("README.md", out + err)
+        self.assertIn("vars.yml: api.token  (inline)", out)
+        self.assertEqual(self._get_value("api.token"), (0, INLINE_SECRET))
+
+    def test_rekey_names_a_readme_with_vault_blocks_and_leaves_it_alone(self) -> None:
+        self._inline("vars.yml")
+        readme = self._readme()
+        before = readme.read_bytes()
+        new = self._password_file("new-password", "new-password")
+        code, out, err = self._main(
+            "rekey", "--old-vault-password-file", str(self.password), "--new-vault-password-file", str(new),
+            "--dry-run", "--yes",
+        )  # fmt: skip
+        self.assertEqual(code, 0, err)
+        self.assertIn("README.md", out + err)
+        self.assertIn("not rekeyed", out + err)
+        self.assertEqual(readme.read_bytes(), before)
+
+    def test_a_vaulted_file_of_any_name_is_still_a_target(self) -> None:
+        (self.directory / "app.conf").write_bytes(_vault().encrypt(b"[main]\nname = x\n"))
+        scan = pilfer_scan.scan_project(include_encrypted_vars=True, announce_skips=False)
+        self.assertIn("app.conf", [os.path.basename(t["path"]) for t in scan.targets])
+        self.assertEqual(scan.inline_other_names, [])
+
+    def test_a_named_file_is_classified_by_content(self) -> None:
+        odd = self._inline("odd.txt")
+        self.assertEqual(self._get_value("--file", str(odd), "api.token"), (0, INLINE_SECRET))
 
 
 class TestNestedSet(FindKeysBase):

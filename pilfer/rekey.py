@@ -24,6 +24,7 @@ from pilfer.open_close import require_round_trip
 from pilfer.publish import locked_by_path, publish_vault, write_atomic
 from pilfer.scan import (
     assert_no_orphaned_open_state,
+    describe_inline_other_names,
     describe_skipped_vault_values,
     prepare_project,
     scan_project,
@@ -309,6 +310,10 @@ def rekey_vault_files(
             "old password. Rewrite them as `key: !vault |` blocks, rekey them with "
             "ansible-vault, or move the file out of the tree, first."
         )
+    if scan.inline_other_names:
+        # A note, not a refusal: a README quoting an example is common. Real
+        # values in such a file would stay on the old password, so say so.
+        print(f"ℹ️  {describe_inline_other_names(scan)}")
     targets = scan.targets
     if not targets:
         print("No vault files found in current directory tree.")
