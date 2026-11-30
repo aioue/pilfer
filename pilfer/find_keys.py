@@ -1,6 +1,6 @@
 # Copyright: (c) 2026, Tom Paine <github@aioue.net>
 # GNU General Public License v3.0+ (see PILFER_LICENSE.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
-"""pilfer find-keys and pilfer update: find vault keys by name, change one by name.
+"""pilfer find-keys, get and update: find vault keys by name, read one, change one.
 
 find-keys reads key names, never values. Whole-file vaults are decrypted in
 memory (a vault hides its key names too, so this reveals them) and the YAML is
@@ -8,6 +8,10 @@ composed, not constructed, so no value is ever turned into a Python object. The
 only things printed are file names, key paths, a kind, an open flag and a vault
 label. There is deliberately no value search: it would let anyone with the
 password test guesses against secrets without ever reading one.
+
+get is the one command here that handles a value: it locates the key as update
+does and writes that one scalar to stdout's byte stream, decrypted in memory
+only. It refuses a terminal unless --show is passed.
 
 A file open in a pilfer session holds plaintext on disk, so it is read from
 there and tagged (open); closed files are never written to disk in plaintext.
@@ -56,7 +60,9 @@ from pilfer.vault_secrets import (
 from pilfer.vault_set import (
     CHECK_PLACEHOLDER,
     DRY_RUN_UNCHECKED,
+    read_inline_value,
     read_value,
+    read_whole_file_value,
     set_keys,
     shown_path,
     update_inline_value,
@@ -365,16 +371,18 @@ def run_find_keys(args) -> int:
     return 0
 
 
-def run_update(args) -> int:
-    """Replace the value of an existing key, found by name. Refuses missing or ambiguous keys."""
-    warn_value_on_argv(args)
-    require_terminal_if_prompting(sources_from_args(args))
-    keypath = parse_key_path(args.key)
+def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
+    """The one file and key that update or get acts on, or a PilferError saying why not.
+
+    The lookup is shared so that `get` reads exactly what `update` would change:
+    same tree search, --file, --include-encrypted-vars and refusals. verb ("update"
+    or "read") only words the advice in the messages. Reads key names, never values.
+    """
+    updating = verb == "update"
     shown = shown_path(keypath)
     if args.file and not is_regular_file(args.file):
         problem = "is not a regular file" if os.path.lexists(args.file) else "does not exist"
         raise PilferError(f"--file {args.file} {problem}")
-    vault = _LazyVault(sources_from_args(args))
     hits, failed = collect_keys(vault, True, only_file=args.file)
     matching = [hit for hit in hits if hit.path == keypath]
     for hit in matching:
@@ -386,20 +394,25 @@ def run_update(args) -> int:
     targets = [hit for hit in matching if hit.kind == "file" or args.include_encrypted_vars]
     if not targets and args.file and failed:
         # The failure was reported above; "not found" would be untrue.
-        raise PilferError(f"{args.file} could not be read (see above); nothing was changed")
+        raise PilferError(
+            f"{args.file} could not be read (see above)"
+            + ("; nothing was changed" if updating else "")
+        )
     if not targets:
         if matching:
             raise PilferError(
                 f"{shown} exists only as an inline !vault value in "
                 f"{_shown(matching[0].file)}; "
-                "pass --include-encrypted-vars to update it"
+                f"pass --include-encrypted-vars to {verb} it"
             )
         if failed:
             note = f"; it may be in one of {len(failed)} file(s) that could not be read"
             if not args.file:
-                note += "; pass --file FILE to update one you know holds it"
-        elif any(isinstance(segment, int) for segment in keypath):
-            note = ""  # set cannot create a list item, so there is nothing to suggest
+                note += f"; pass --file FILE to {verb} one you know holds it"
+        elif not updating or any(isinstance(segment, int) for segment in keypath):
+            # get has nothing to create; set cannot create a list item, so there is
+            # nothing to suggest.
+            note = ""
         else:
             note = "; to create it run: pilfer set FILE KEY"
         raise PilferError(f"{shown} not found in any vault file{note}")
@@ -413,13 +426,24 @@ def run_update(args) -> int:
         )
     if failed and not args.file:
         # The key may be in a file we could not read too; updating only the
-        # readable copy would leave a stale one behind.
+        # readable copy would leave a stale one behind (and reading it could
+        # return the stale value).
         listing = _listing(_shown(name) for name in failed)
         raise PilferError(
             f"{shown} may also be in {len(failed)} file(s) that could not be read; "
             f"fix them or pass --file FILE to choose one:\n{listing}"
         )
-    target = targets[0]
+    return targets[0]
+
+
+def run_update(args) -> int:
+    """Replace the value of an existing key, found by name. Refuses missing or ambiguous keys."""
+    warn_value_on_argv(args)
+    require_terminal_if_prompting(sources_from_args(args))
+    keypath = parse_key_path(args.key)
+    shown = shown_path(keypath)
+    vault = _LazyVault(sources_from_args(args))
+    target = _find_target(args, keypath, vault, "update")
     secrets = vault.get()
 
     def write(value: str, check_only: bool) -> str:
@@ -449,5 +473,47 @@ def run_update(args) -> int:
     print(f"{action} {safe_text(shown)} in {safe_text(_shown(target.file))}")
     if args.dry_run and value is None:
         print(DRY_RUN_UNCHECKED)
+    warn_unused_sources(secrets, safe_text(_shown(target.file)))
+    return 0
+
+
+def run_get(args) -> int:
+    """Print one scalar value, found by name exactly as update finds it.
+
+    The value goes to stdout's byte stream only: never stderr, never a file, never
+    an error message. It is decrypted in memory and nothing is written to the tree.
+    """
+    # Before any password loads or file decrypts: a terminal would show the secret.
+    stdout = sys.stdout
+    on_terminal = stdout is not None and stdout.isatty()
+    if on_terminal and not args.show:
+        raise PilferError(
+            "get would print the secret to the terminal; pipe it to a command or pass --show"
+        )
+    require_terminal_if_prompting(sources_from_args(args))
+    keypath = parse_key_path(args.key)
+    vault = _LazyVault(sources_from_args(args))
+    target = _find_target(args, keypath, vault, "read")
+    secrets = vault.get()
+    try:
+        if target.kind == "file":
+            data = read_whole_file_value(target.file, args.key, secrets)
+        else:
+            data = read_inline_value(target.file, args.key, secrets)
+    except (PilferError, BrokenPipeError):
+        raise
+    except Exception as exc:
+        # Never str(exc): a YAML or crypto error can quote the plaintext.
+        raise PilferError(f"get failed ({type(exc).__name__})") from None
+    if not data:
+        # `pilfer get x | psql` would otherwise send an empty password and fail
+        # somewhere less obvious. Whitespace-only values still print.
+        raise PilferError(f"{safe_text(args.key)} is empty; nothing to print")
+    if on_terminal:
+        data += b"\n"
+    # No trailing newline otherwise, so a pipe or $(...) gets exactly the value.
+    out = stdout.buffer
+    out.write(data)
+    out.flush()
     warn_unused_sources(secrets, safe_text(_shown(target.file)))
     return 0
