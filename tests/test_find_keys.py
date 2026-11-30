@@ -16,8 +16,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_vault_set import PASSWORD, VaultSetBase, _vault
 
-from pilfer import cli
-from pilfer.cli import PilferError, main
+from pilfer import errors as pilfer_errors
+from pilfer import inline as pilfer_inline
+from pilfer import scan as pilfer_scan
+from pilfer import session as pilfer_session
+from pilfer.cli import main
+from pilfer.errors import PilferError
 from pilfer.key_paths import parse_key_path, render_key_path, walk_keys
 from pilfer.vault_set import DRY_RUN_UNCHECKED, set_keys
 
@@ -53,8 +57,8 @@ class FindKeysBase(VaultSetBase):
         return path
 
     def _session(self, *entries: dict) -> None:
-        Path(cli.temp_vault_file_list_path).write_text(
-            json.dumps({"version": cli.SESSION_VERSION, "entries": list(entries)}),
+        Path(pilfer_session.temp_vault_file_list_path).write_text(
+            json.dumps({"version": pilfer_session.SESSION_VERSION, "entries": list(entries)}),
             encoding="utf-8",
         )
 
@@ -212,7 +216,7 @@ class TestFindKeysHardening(FindKeysBase):
         target.write_text("inside_secret_name: x\n", encoding="utf-8")
         evil = self.directory / "evil.yml"
         evil.symlink_to(target)
-        Path(str(evil) + cli.OPEN_SIDECAR_SUFFIX).write_text("{}", encoding="utf-8")
+        Path(str(evil) + pilfer_session.OPEN_SIDECAR_SUFFIX).write_text("{}", encoding="utf-8")
         self._session({"kind": "file", "path": str(evil)})
         code, out, err = self._find()
         self.assertEqual(code, 2)
@@ -221,9 +225,9 @@ class TestFindKeysHardening(FindKeysBase):
     def test_oversized_file_keeps_its_marker_and_is_reported_too_large(self) -> None:
         limit = 2**20
         big = (self.directory / "big.yml").resolve()
-        big.write_bytes(cli.MARKER_PREFIX.encode() + b"x" * limit)
-        with mock.patch.object(cli, "MAX_READ_BYTES", limit):
-            scan = cli.scan_project(announce_skips=False)
+        big.write_bytes(pilfer_inline.MARKER_PREFIX.encode() + b"x" * limit)
+        with mock.patch.object(pilfer_session, "MAX_READ_BYTES", limit):
+            scan = pilfer_scan.scan_project(announce_skips=False)
             code, _, err = self._find("tail")
         self.assertIn(str(big), scan.marker_files)
         self.assertNotIn(str(big), [t["path"] for t in scan.targets])
@@ -234,8 +238,8 @@ class TestFindKeysHardening(FindKeysBase):
     def test_oversized_non_vault_without_marker_is_skipped_silently(self) -> None:
         for name in ("big.log", "big.json", "big.csv", "big"):
             (self.directory / name).write_bytes(b"x" * (2**20 + 1))
-        with mock.patch.object(cli, "MAX_READ_BYTES", 2**20):
-            scan = cli.scan_project(announce_skips=False)
+        with mock.patch.object(pilfer_session, "MAX_READ_BYTES", 2**20):
+            scan = pilfer_scan.scan_project(announce_skips=False)
             code, _, err = self._find("tail")
         self.assertEqual((scan.unreadable, scan.unreadable_other), ([], []))
         self.assertEqual(code, 0, err)
@@ -243,8 +247,8 @@ class TestFindKeysHardening(FindKeysBase):
 
     def test_skipped_vault_values_are_listed_in_path_order(self) -> None:
         paths = [str(self.directory / f"{name}.yml") for name in "fedcbag"]
-        scan = cli.ProjectScan(skipped_vault_values=[(path, 1) for path in paths])
-        text = cli._describe_skipped_vault_values(scan)
+        scan = pilfer_scan.ProjectScan(skipped_vault_values=[(path, 1) for path in paths])
+        text = pilfer_scan.describe_skipped_vault_values(scan)
         positions = [text.index(f"{name}.yml (1)") for name in "abcde"]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn("f.yml", text)
@@ -337,8 +341,10 @@ class TestFindKeysHardening(FindKeysBase):
     def test_safe_text_escapes_what_is_not_printable(self) -> None:
         for raw, escaped in (("\x1b", "\\x1b"), ("\n", "\\n"), ("\u202e", "\\u202e")):
             with self.subTest(raw=raw):
-                self.assertEqual(cli.safe_text(f"a{raw}b"), f"a{escaped}b")
-        self.assertEqual(cli.safe_text("caf\u00e9 \u65e5\u672c"), "caf\u00e9 \u65e5\u672c")
+                self.assertEqual(pilfer_errors.safe_text(f"a{raw}b"), f"a{escaped}b")
+        self.assertEqual(
+            pilfer_errors.safe_text("caf\u00e9 \u65e5\u672c"), "caf\u00e9 \u65e5\u672c"
+        )
 
     def test_path_match_treats_brackets_literally(self) -> None:
         code, out, err = self._find("--path", "users[0].password")
@@ -524,7 +530,7 @@ class TestUpdate(FindKeysBase):
         self.assertEqual(self._plain()["tail"], "done")
 
     def test_oversized_file_is_a_failed_file(self) -> None:
-        with mock.patch("pilfer.cli.MAX_READ_BYTES", 2**20):
+        with mock.patch("pilfer.session.MAX_READ_BYTES", 2**20):
             big = (self.directory / "big.yml").resolve()
             big.write_text("$ANSIBLE_VAULT;1.1;AES256\n" + "x" * 2**20, encoding="utf-8")
             code, _, err = self._find("tail")

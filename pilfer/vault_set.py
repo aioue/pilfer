@@ -42,31 +42,26 @@ from pathlib import Path
 import yaml
 from ansible.parsing.vault import VaultLib
 
-from pilfer.cli import (
-    MAX_READ_BYTES,
-    PilferError,
-    _open_sidecar_path,
-    _read_no_follow,
-    _too_large_message,
-)
+from pilfer.errors import PilferError
 from pilfer.inline import (
-    _compose,
-    _compose_as_ansible,
-    _yaml_double_quoted,
     block_newline,
+    compose,
+    compose_as_ansible,
     find_inline_vault_spans,
     format_encrypted_block,
     is_whole_file_vault,
     normalize_whole_file_vault,
+    yaml_double_quoted,
 )
 from pilfer.key_paths import (
-    _MERGE_TAG,
     IDENTIFIER_RE,
+    MERGE_TAG,
     parse_key_path,
     render_key_path,
     walk_keys,
 )
 from pilfer.publish import locked_by_path, publish_vault
+from pilfer.session import open_sidecar_path, read_capped
 from pilfer.vault_secrets import (
     RoundTripError,
     VaultLabelError,
@@ -179,7 +174,7 @@ def _clip(text: str) -> str:
     return text if len(text) <= _SHOWN_KEY_CHARS else text[:_SHOWN_KEY_CHARS] + "…"
 
 
-def _shown_path(path: list) -> str:
+def shown_path(path: list) -> str:
     return _clip(render_key_path(path))
 
 
@@ -248,18 +243,6 @@ def _set_keys(
     return actions
 
 
-def read_capped(path, what: str) -> bytes:
-    """Read a file without following a link, refusing over MAX_READ_BYTES (the scan's own cap).
-
-    No-follow: a repo can plant a symlink where pilfer expects a vault file, a
-    backup or a sidecar, and a read must not go through it.
-    """
-    data = _read_no_follow(str(path), what, MAX_READ_BYTES + 1)
-    if len(data) > MAX_READ_BYTES:
-        raise PilferError(f"{what} {_too_large_message()}")
-    return data
-
-
 def _read_unopened(path: Path) -> bytes:
     """Refuse symlinks, non-files and files open in a pilfer session; return the bytes."""
     if path.is_symlink():
@@ -267,7 +250,7 @@ def _read_unopened(path: Path) -> bytes:
         raise PilferError(f"refusing to edit symlink {path}")
     if not path.is_file():
         raise PilferError(f"not a vault file: {path}")
-    if os.path.exists(_open_sidecar_path(str(path))):
+    if os.path.exists(open_sidecar_path(str(path))):
         raise PilferError(f"{path} is open in a pilfer session; run 'pilfer close' first")
     return read_capped(path, "vault file")
 
@@ -356,7 +339,7 @@ def _locate(root, path: list):
         for depth, segment in enumerate(path):
             if node is None:
                 return depth, None, None, resolved + path[depth:]
-            where = _shown_path(path[:depth]) if depth else "the document"
+            where = shown_path(path[:depth]) if depth else "the document"
             if isinstance(segment, int):
                 if not isinstance(node, yaml.SequenceNode):
                     raise PilferError(f"{where} is not a list; refusing to index it")
@@ -377,7 +360,7 @@ def _locate(root, path: list):
                 ]
                 if len(matches) > 1:
                     raise PilferError(
-                        f"{_shown_path(path[: depth + 1])} appears {len(matches)} times; "
+                        f"{shown_path(path[: depth + 1])} appears {len(matches)} times; "
                         "refusing to guess"
                     )
                 if not matches:
@@ -401,7 +384,7 @@ _SHARED_MESSAGE = (
 def _has_merge_key(node) -> bool:
     """True if a mapping node has a `<<` merge key: a key missing from its own pairs may come from it."""
     return isinstance(node, yaml.MappingNode) and any(
-        isinstance(key, yaml.ScalarNode) and key.tag == _MERGE_TAG for key, _ in node.value
+        isinstance(key, yaml.ScalarNode) and key.tag == MERGE_TAG for key, _ in node.value
     )
 
 
@@ -482,7 +465,7 @@ def _yaml_key(name: str) -> str:
 
 def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> tuple[str, str]:
     path = parse_key_path(key)
-    shown = _shown_path(path)
+    shown = shown_path(path)
     # YAML errors quote the offending line, which is vault plaintext. Constructors
     # also raise plain ValueError (a "2023-02-30" date names its digits), so catch
     # every Exception here and in the round-trip load below, and drop the detail.
@@ -495,7 +478,7 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         # !vault, a bad date or several documents fail for other reasons.
         if (
             isinstance(exc, yaml.scanner.ScannerError | yaml.parser.ParserError)
-            and _compose_as_ansible(text) is not None
+            and compose_as_ansible(text) is not None
         ):
             raise PilferError(
                 "pilfer's YAML parser rejects this vault plaintext, though Ansible reads it "
@@ -527,7 +510,7 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
             _check_new_top_name(path[0])
         if depth and container.flow_style:
             raise PilferError(
-                f"refusing to add to {_shown_path(path[:depth])}: it is a flow mapping; "
+                f"refusing to add to {shown_path(path[:depth])}: it is a flow mapping; "
                 "edit it in a pilfer open session"
             )
 
@@ -562,7 +545,7 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         return text, "unchanged"
     # A double-quoted scalar, so YAML 1.1 does not coerce yes/no/numbers; non-printable
     # characters are escaped, the same rendering pilfer open uses.
-    rendered = _yaml_double_quoted(value)
+    rendered = yaml_double_quoted(value)
     if unsafe:
         rendered = f"{UNSAFE_TAG} {rendered}"
     if node is not None:
@@ -652,10 +635,10 @@ def _check_value(key: str, value: str) -> None:
 
 @locked_by_path
 def _update_inline(path: Path, keypath: list, value: str, vault: VaultLib, check_only: bool) -> str:
-    shown = _shown_path(keypath)
+    shown = shown_path(keypath)
     original = _read_unopened(path)
     try:
-        text, documents = _compose(original)
+        text, documents = compose(original)
     except ValueError as exc:
         raise PilferError(f"{path}: {exc}") from None
     hits = [

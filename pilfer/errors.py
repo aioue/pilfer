@@ -1,7 +1,7 @@
 # Copyright: (c) 2026, Tom Paine <github@aioue.net>
 # GNU General Public License v3.0+ (see PILFER_LICENSE.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
-"""PilferError and the terminal-safe text helpers live here so publish.py can use
-them without importing cli.py.
+"""PilferError, the terminal-safe text helpers and the capped failure list live
+here so every module can use them without importing cli.py.
 
 cli.py re-exports them; `from pilfer.cli import PilferError, safe_text` keeps working.
 """
@@ -39,3 +39,14 @@ def _escape(text: str, keep: str) -> str:
         else char.encode("unicode_escape").decode("ascii")
         for char in text
     )
+
+
+# Per-file failure lines printed before the rest are summarised.
+MAX_FAILURE_LINES = 5
+FIX_AND_RERUN = "and {n} more (fix these and run again to see the rest)"
+
+
+def capped(lines: list[str], more: str) -> list[str]:
+    """The first MAX_FAILURE_LINES lines, then `more` (with {n} the rest), so a mass failure stays short."""
+    extra = len(lines) - MAX_FAILURE_LINES
+    return lines[:MAX_FAILURE_LINES] + ([more.format(n=extra)] if extra > 0 else [])

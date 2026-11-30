@@ -438,12 +438,13 @@ class TestRekeySources(ProjectTest):
             from unittest import mock
             sys.path.insert(0, {str(PILFER_SCRIPT.parent)!r})
             from pilfer import cli
-            real = cli.write_atomic
+            from pilfer import rekey as pilfer_rekey
+            real = pilfer_rekey.write_atomic
             def failing(path, *args, **kwargs):
                 if str(path).endswith("old-pass"):
                     raise OSError(errno.ENOSPC, "No space left on device")
                 return real(path, *args, **kwargs)
-            with mock.patch.object(cli, "write_atomic", failing):
+            with mock.patch.object(pilfer_rekey, "write_atomic", failing):
                 sys.exit(cli.main(sys.argv[1:]))
             """
         )
