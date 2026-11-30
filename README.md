@@ -383,7 +383,7 @@ Without `--install` the script prints to stdout. It completes commands, options 
 
 ### For AI agents
 
-`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find and change secrets with `find-keys`, `update` and `set`, without printing values. It allows one use of `get`: piping a value into another command's stdin. Install it where your agent reads skills:
+`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find and change secrets with `find-keys`, `update` and `set`, without printing values. It allows agents to use `get` only to pipe a value into another command's stdin or environment, and to tell the user how to see a value themselves. Install it where your agent reads skills:
 
 ```bash
 mkdir -p ~/.agents/skills/pilfer && pilfer agent-guide > ~/.agents/skills/pilfer/SKILL.md

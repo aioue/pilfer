@@ -1,6 +1,6 @@
 ---
 name: pilfer
-description: Find, update, rotate and pipe Ansible Vault secrets in a project that has pilfer installed, without writing plaintext to disk or into your output. Use when asked to edit, look up or change a vault value.
+description: Find, read, update, rotate and pipe Ansible Vault secrets (vault.yml and other $ANSIBLE_VAULT files, inline !vault values) in a project that has pilfer installed, without writing plaintext to disk or into your output. Use for any task that touches a vault value - which file holds a key, showing, printing, checking or passing a secret to a command, or changing one. Also use when asked for a password, token or key in an Ansible project, before searching files for it.
 ---
 
 # pilfer
@@ -10,6 +10,8 @@ pilfer edits Ansible Vault files. Use it for every vault task. Do not run `pilfe
 Never read a decrypted file, print a value or put one in a command line, a file you write or your own reply. The one exception is `pilfer get`, below.
 
 ## Find a key
+
+To learn which file holds a key or whether a key exists, run `find-keys`. A whole-file vault hides its key names from `grep` and from reading the file.
 
 ```bash
 pilfer find-keys db_password
@@ -62,17 +64,36 @@ Key paths use Jinja syntax: `db_password`, `a.b.c`, `users[0].password`, `a['dot
 
 ## Pipe a value into a command
 
-`pilfer get` prints one value. Your only allowed use is piping it into another command's stdin:
+`pilfer get` prints one value. Pipe it into the command that needs it, never anywhere you can see it:
 
 ```bash
 pilfer get db_password | some-command
 ```
 
-- Never pass `--show`, never redirect it to a file, never put it in a command-line argument or `$(...)`, and never pipe it into anything that prints it (`cat`, `echo`, `tee`, `head`, a pager) or into your own output.
+When the command reads the value from an environment variable, set it from the pipe, for that command only:
+
+```bash
+pilfer get db_password | { IFS= read -r -d '' DB_PASSWORD; export DB_PASSWORD; ./deploy.sh; }
+```
+
+Join these with `;`, not `&&`: `read` returns 1 at the end of input even when it read the value. `read -d` needs bash or zsh; in plain `sh`, run the line with `bash -c`.
+
+- Never pass `--show`, never redirect it to a file, never put it in a command-line argument or `$(...)`, never `export` it in your own shell, and never pipe it into anything that prints it (`cat`, `echo`, `tee`, `head`, a pager) or into your own output.
 - Never use it to "check" a value. To see whether a key exists, use `find-keys`.
 - It finds the key as `update` does (same `--file`, `--include-encrypted-vars` and vault options, and the same refusals), so use `find-keys` first if you do not know the file.
 - On a terminal it refuses to print. Piped, it writes the exact value with no trailing newline. It prints only a string, number or boolean; a mapping, list, null or empty string is refused (exit 1). A string prints as its exact text, a number or boolean as YAML writes it (`5432`, `true`).
 - If the command it feeds needs the value in an argument or a file, tell the user instead of working around it.
+
+## When the user wants to see a value
+
+Never print it, and do not suggest `ansible-vault view`. Find the key with `find-keys`, then tell the user to run one of these in their own terminal:
+
+```bash
+pilfer get --show db_password      # prints it on their screen
+pilfer get db_password | pbcopy    # puts it on the clipboard (macOS)
+```
+
+Run `pilfer get KEY | pbcopy` yourself only when the user asks you to put the value on the clipboard. Then say that clipboard managers can keep a copy.
 
 ## Sessions
 
