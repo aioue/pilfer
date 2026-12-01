@@ -1,4 +1,4 @@
-"""pilfer completion: the generated scripts parse, and --install writes where the shell looks."""
+"""pilfer completion: the generated scripts parse, and the command only prints."""
 
 import contextlib
 import io
@@ -49,7 +49,7 @@ class CompletionScriptTests(unittest.TestCase):
         self._check("zsh")
 
 
-class CompletionInstallTests(unittest.TestCase):
+class CompletionCommandTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -58,42 +58,44 @@ class CompletionInstallTests(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
-        os.environ.pop("XDG_DATA_HOME", None)
-        quiet = contextlib.ExitStack()
-        quiet.enter_context(contextlib.redirect_stdout(io.StringIO()))
-        quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
-        self.addCleanup(quiet.close)
 
-    def test_bash_defaults_to_local_share(self):
-        self.assertEqual(main(["completion", "--install", "bash"]), 0)
-        target = self.home / ".local/share/bash-completion/completions/pilfer"
-        self.assertTrue(target.is_file())
+    def _run(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["completion", *argv])
+        return code, out.getvalue(), err.getvalue()
 
-    def test_zsh_goes_under_zfunc(self):
-        self.assertEqual(main(["completion", "--install", "zsh"]), 0)
-        self.assertTrue((self.home / ".zfunc/_pilfer").is_file())
-
-    def test_unsupported_shell_is_refused_and_writes_nothing(self):
-        self.assertEqual(main(["completion", "--install"]), 1)  # $SHELL is fish
+    def test_prints_the_script_and_writes_nothing(self):
+        code, out, _ = self._run("zsh")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, _script("zsh") + "\n")
         self.assertEqual(list(self.home.iterdir()), [])
 
-    def test_install_refuses_a_symlink_target(self):
-        elsewhere = self.home / "elsewhere"
-        elsewhere.write_text("keep", encoding="utf-8")
-        target = self.home / ".local/share/bash-completion/completions/pilfer"
-        target.parent.mkdir(parents=True)
-        target.symlink_to(elsewhere)
-        self.assertEqual(main(["completion", "--install", "bash"]), 1)
-        self.assertEqual(elsewhere.read_text(encoding="utf-8"), "keep")
-        self.assertTrue(target.is_symlink())
+    def test_unsupported_shell_is_refused(self):
+        code, out, err = self._run()  # $SHELL is fish
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("pilfer completion bash", err)
 
-    def test_install_names_a_dangling_zfunc_symlink(self):
-        (self.home / ".zfunc").symlink_to(self.home / "gone")
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            self.assertEqual(main(["completion", "--install", "zsh"]), 1)
-        self.assertIn(str(self.home / ".zfunc"), err.getvalue())
-        self.assertNotIn("Traceback", err.getvalue())
+    def test_install_names_the_replacement_and_writes_nothing(self):
+        for shell, target in (
+            ("bash", "~/.local/share/bash-completion/completions/pilfer"),
+            ("zsh", "~/.zfunc/_pilfer"),
+        ):
+            code, out, err = self._run(shell, "--install")
+            self.assertEqual(code, 1)
+            self.assertEqual(out, "")
+            self.assertIn(f"pilfer completion {shell} > {target}", err)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_install_is_not_offered(self):
+        for shell in ("bash", "zsh"):
+            self.assertNotIn("--install", _script(shell))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            main(["completion", "--help"])
+        self.assertIn("pilfer completion zsh >", out.getvalue())
+        self.assertNotIn("--install", out.getvalue())
 
 
 if __name__ == "__main__":

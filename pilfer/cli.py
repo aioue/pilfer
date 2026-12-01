@@ -323,18 +323,18 @@ The REKEY prompt needs a terminal; without one, pass --yes. A password prompt
 (--old-vault-id LABEL@prompt, --new-vault-id prompt) needs one too.
 """
 
-_COMPLETION_EXAMPLES = """
+_COMPLETION_EXAMPLES = f"""
 Examples:
-  pilfer completion --install               install for the shell in $SHELL
-  pilfer completion zsh --install
-  pilfer completion bash > pilfer.bash      print the script instead
+  pilfer completion zsh > {completion.SAVE_TO["zsh"]}
+  pilfer completion bash > {completion.SAVE_TO["bash"]}
 """
 
 _COMPLETION_NOTES = """
-bash:  ~/.local/share/bash-completion/completions/pilfer
-zsh:   ~/.zfunc/_pilfer (add 'fpath=(~/.zfunc $fpath)' above compinit)
-It completes commands, options and file paths, never key names, and never
-edits your shell's startup files.
+Create the directory first, then open a new shell.
+zsh:   add 'fpath=(~/.zfunc $fpath)' above compinit in ~/.zshrc
+bash:  needs the bash-completion package
+It completes commands, options and file paths, never key names. pilfer only
+prints the script: it writes nothing outside the project.
 """
 
 
@@ -768,8 +768,8 @@ def _build_argument_parser():
 
     completion_parser = command(
         "completion",
-        "Print or install shell completion (bash, zsh)",
-        "Print a shell completion script, or install it with --install.",
+        "Print a shell completion script (bash, zsh)",
+        "Print a shell completion script for you to save where your shell looks.",
         "[OPTIONS] [SHELL]",
         _COMPLETION_EXAMPLES,
         _COMPLETION_NOTES,
@@ -781,9 +781,8 @@ def _build_argument_parser():
         choices=("bash", "zsh"),
         help="bash or zsh (default: the shell in $SHELL)",
     )
-    completion_parser.add_argument(
-        "--install", action="store_true", help="Write the script where the shell finds it"
-    )
+    # Removed in 3.3; hidden so run_completion can name the replacement command.
+    completion_parser.add_argument("--install", action="store_true", help=argparse.SUPPRESS)
 
     command(
         "agent-guide",
