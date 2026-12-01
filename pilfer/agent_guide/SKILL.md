@@ -32,9 +32,9 @@ pilfer find-keys --json '*token*'
 - `-E` takes regular expressions that match anywhere in the name (anchor with `^...$`), `-i` ignores case, `--path` matches the full path such as `aws.prod.secret_key`.
 - With no pattern it lists every key.
 - `-l` prints only file names. It cannot be combined with `--json`.
-- `--json` prints one object per line: `file`; `key`, the last name; `path`, the names and list indexes from the file root; `kind`, `file` or `inline`; `open`, true when read from an open session; `vault_id`, `default` for no label.
+- `--json` prints one object per line: `file`; `key`, the last name; `path`, the names and list indexes from the file root; `kind`, `file` or `inline`; `open`, true when read from an open session (one in this directory, or one opened in another directory whose `*.pilfer-open` file sits beside the file); `vault_id`, `default` for no label.
 - Text output escapes characters Python treats as non-printable; `--json` uses JSON escapes.
-- Keys that are inline `!vault` strings are skipped unless you pass `--include-encrypted-vars`. Inline values are read only from `.yml`, `.yaml`, `.json` and extensionless files; a whole-file vault can have any name. `get` and `update` read an inline value in a file of another name when you name it with `--file FILE`.
+- Keys that are inline `!vault` values are skipped unless you pass `--include-encrypted-vars`. Inline values are read only from `.yml`, `.yaml`, `.json` and extensionless files; a whole-file vault can have any name. `get` and `update` read an inline value in a file of another name when you name it with `--file FILE`.
 - Exit status: 0 a key matched, 1 none matched, 2 an error. An unreadable possible vault file, or a directory that could not be listed, is an error (exit 2); unreadable non-vault files only warn (a file over 64 MiB counts as unreadable only if its first 64 MiB holds `$ANSIBLE_VAULT;` or a pilfer marker). A vault header is recognised by `$ANSIBLE_VAULT` alone, as Ansible does. It exits 141 if its output pipe closes early.
 - With `--include-encrypted-vars`, `find-keys` warns about `!vault` values other than `key: !vault |` blocks: list items, flow values, `|-`, `|+` and `>` blocks, and JSON `__ansible_vault` values; their keys are not searched. `rekey` refuses while any exist, and refuses a whole-file vault whose plaintext holds inline vault values. It does not rekey `key: !vault |` blocks in a file of another name (a README, a `.txt`); it prints a note naming those files, so tell the user if one holds real values.
 - A whole-file vault with a binary file name (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed: `rekey` refuses while one is in the tree (use `ansible-vault rekey` or move it out), and `find-keys` and `open` warn. Symlinks are not followed, so `rekey` misses a vault reached only through a symlink to outside the tree.
@@ -103,9 +103,9 @@ Run `pilfer get KEY | pbcopy` yourself only when the user asks you to put the va
 
 ## Sessions
 
-`pilfer status` says whether a session holds plaintext on disk. `--json` prints `open`, `incomplete`, `orphaned` and `files`; `open: true` with no files means nothing holds plaintext. A leftover `.vault/` with no session list is reported as an orphaned session. That check looks only at leftover `.vault/` backups, not plaintext sidecars. It needs no password and prints no values.
+`pilfer status` says whether a session holds plaintext on disk. It finds the session in the current directory, else the nearest one above it (run from a subdirectory), and also lists files under the current directory that a session opened in another directory left open. `--json` prints `open`, `incomplete`, `orphaned`, `root`, `files` and `elsewhere`. `root` is the session's directory, or null. `elsewhere` lists `{file, root}` for each such file; `root` is null when no session list owns it. Plaintext is on disk when `files` or `elsewhere` is not empty or `orphaned` is true; `open: true` with both empty means nothing holds plaintext. `orphaned` is true when `.vault/` backups or a `*.pilfer-open` file are left with no session list to close them. It needs no password and prints no values.
 
-If a session is open, tell the user. Do not run `pilfer close` unless they ask. `set` and `update` refuse files that are open.
+If a session is open, tell the user. Do not run `pilfer close` unless they ask. `set`, `update` and `get` refuse files that are open, including ones another session opened.
 
 ## Vault password
 

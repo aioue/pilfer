@@ -11,7 +11,15 @@ from pathlib import Path
 import ansible.constants as C
 from ansible.parsing.vault import VaultLib
 
-from pilfer.errors import FIX_AND_RERUN, PilferError, capped, safe_multiline, safe_text
+from pilfer.errors import (
+    FIX_AND_RERUN,
+    PilferError,
+    capped,
+    rel_dir,
+    rel_path,
+    safe_multiline,
+    safe_text,
+)
 from pilfer.inline import (
     INLINE_FORMAT,
     MARKER_RE,
@@ -33,9 +41,11 @@ from pilfer.scan import (
     describe_skipped_vault_values,
     prepare_project,
     scan_project,
+    sessions_below,
 )
 from pilfer.session import (
     backup_dir_for,
+    backup_lost_but_encrypted,
     encrypted_backup_path,
     ensure_private_dir,
     hash_backup_path,
@@ -46,6 +56,7 @@ from pilfer.session import (
     prune_empty_dirs,
     read_no_follow,
     remove_file,
+    session_dir_above,
     session_is_incomplete,
     session_is_open,
     sha256_hex,
@@ -63,6 +74,15 @@ from pilfer.vault_secrets import (
     load_vault,
     vault_label,
     warn_unused_sources,
+)
+
+# The way out when .vault/ is lost but the files still hold plaintext. Close
+# re-encrypts from the backup (it supplies the vault id and proves the
+# password), so without it the user must encrypt by hand or go back to git.
+_BACKUP_GONE_FIX = (
+    "To keep your edits, encrypt {it} yourself (ansible-vault encrypt FILE; for inline "
+    "values, ansible-vault encrypt_string and remove the # pilfer:vault: markers). "
+    "Otherwise restore {it} from git. Then run 'pilfer close' again to clear the session."
 )
 
 
@@ -85,7 +105,7 @@ def _emit_warning_block(title: str, detail: str) -> None:
 
 def _emit_inline_close_refusal(file_path: str, exc: InlineCloseRefusal) -> None:
     """Print structured inline close errors (marker missing vs secret line deleted)."""
-    file_path = safe_text(file_path)
+    file_path = safe_text(rel_path(file_path))
     if isinstance(exc, MarkerMissingSecretPresent):
         print(f"⚠️  {file_path} — cannot close (marker missing)", file=sys.stderr)
         print(f"  Variable:     {safe_text(exc.var_name)}", file=sys.stderr)
@@ -140,6 +160,21 @@ def _abandon_incomplete_session() -> bool:
     return True
 
 
+def _backup_gone_message(paths: list[str]) -> str:
+    """How to finish a close whose .vault backups are gone and whose files still hold plaintext."""
+    if len(paths) == 1:
+        return (
+            f"The .vault backup of {rel_path(paths[0])} is gone, so close cannot re-encrypt "
+            f"it as it was. {_BACKUP_GONE_FIX.format(it='it')}"
+        )
+    shown = ", ".join(rel_path(path) for path in paths[:5])
+    more = f" and {len(paths) - 5} more" if len(paths) > 5 else ""
+    return (
+        f"The .vault backups of {shown}{more} are gone, so close cannot re-encrypt "
+        f"them as they were. {_BACKUP_GONE_FIX.format(it='them')}"
+    )
+
+
 def _require_close_password(entries, vault: SourceVault) -> None:
     """Refuse close unless these secrets decrypt every .vault backup from the open.
 
@@ -165,7 +200,7 @@ def _require_close_password(entries, vault: SourceVault) -> None:
         if not all(decrypts(vault, ciphertext) for ciphertext in ciphertexts):
             raise PilferError(
                 "Vault password does not match the password used for 'pilfer open' "
-                f"(it does not decrypt the backup of {entry['path']}). Refusing to close "
+                f"(it does not decrypt the backup of {rel_path(entry['path'])}). Refusing to close "
                 "(would re-key modified files under a different password). Use the same "
                 "-p / --vault-id / ansible.cfg password as open."
             )
@@ -194,11 +229,7 @@ def _require_close_password(entries, vault: SourceVault) -> None:
                 )
         warn_unused_sources(vault, "the session's files")
         return
-    raise PilferError(
-        "No .vault backup left to check the password against. Restore .vault "
-        "backups and retry close, or remove vaultedFileList.json if the open never "
-        "finished."
-    )
+    raise PilferError(_backup_gone_message([entry["path"] for entry in entries]))
 
 
 def open_vault_files(
@@ -210,7 +241,7 @@ def open_vault_files(
     """pilfer open: find vault targets, record the session, decrypt them.
 
     Only whole-file vaults unless include_encrypted_vars, which also opens
-    inline !vault / encrypt_string scalars. Close re-encrypts whatever the
+    inline !vault values. Close re-encrypts whatever the
     session recorded, so it needs no such flag. Returns how many files opened.
     """
     prepare_project()
@@ -230,7 +261,7 @@ def open_vault_files(
     # It may be a vault; it stays as it is, so the user must know.
     for line in capped(
         [
-            f"Could not read {safe_text(path)} ({safe_text(reason)}); it was not opened."
+            f"Could not read {safe_text(rel_path(path))} ({safe_text(reason)}); it was not opened."
             for path, reason in unread_all
         ],
         FIX_AND_RERUN,
@@ -261,10 +292,10 @@ def open_vault_files(
     whole = sum(1 for e in found if e["kind"] == "file")
     print(
         f"ℹ️  Found {len(found)} vault target(s) "
-        f"({whole} whole-file, {len(found) - whole} with inline encrypt_string)"
+        f"({whole} whole-file, {len(found) - whole} with inline values)"
     )
     if not include_encrypted_vars:
-        print("(inline !vault strings skipped - pass --include-encrypted-vars to open them)")
+        print("(inline !vault values skipped - pass --include-encrypted-vars to open them)")
     elif scan.skipped_vault_values:
         print(
             f"⚠️  {describe_skipped_vault_values(scan)}. They stay encrypted.",
@@ -351,7 +382,7 @@ def _decrypt_whole_file(vaulted_file_path: str, vault: VaultLib, cwd: Path) -> N
 
 @locked_by_path
 def _decrypt_inline_file(vaulted_file_path: str, vault: VaultLib, cwd: Path) -> int:
-    """Decrypt inline spans. Returns the span count."""
+    """Decrypt inline values. Returns how many."""
     validate_target_path(vaulted_file_path, cwd)
 
     with open(vaulted_file_path, "rb") as f:
@@ -359,7 +390,7 @@ def _decrypt_inline_file(vaulted_file_path: str, vault: VaultLib, cwd: Path) -> 
 
     new_content, records = decrypt_inline_content(original, vault)
     if not records:
-        raise PilferError(f"No inline vault spans found in {vaulted_file_path}")
+        raise PilferError(f"No inline !vault values found in {rel_path(vaulted_file_path)}")
 
     _publish_opened(
         vaulted_file_path,
@@ -417,7 +448,10 @@ def decrypt_vault_files(vault_password_file_path=None, *, vault: VaultLib | None
                 _decrypt_whole_file(path, vault, cwd)
             succeeded.append(entry)
         except Exception as e:
-            print(f"Failed to decrypt {safe_text(path)}: {safe_multiline(str(e))}", file=sys.stderr)
+            print(
+                f"Failed to decrypt {safe_text(rel_path(path))}: {safe_multiline(str(e))}",
+                file=sys.stderr,
+            )
             failed.append(path)
 
     if failed and not succeeded:
@@ -433,9 +467,9 @@ def decrypt_vault_files(vault_password_file_path=None, *, vault: VaultLib | None
 
     if failed:
         raise PilferError(
-            f"Failed to decrypt {len(failed)} of {len(entries)} file(s). "
-            f"Session kept for {len(succeeded)} decrypted file(s); "
-            "fix errors then run 'pilfer close' or retry carefully."
+            f"Failed to decrypt {len(failed)} of {len(entries)} file(s); "
+            f"{len(succeeded)} file(s) are open. To open the rest: run 'pilfer close', "
+            "fix the errors above, then run 'pilfer open' again."
         )
 
     return len(succeeded)
@@ -453,7 +487,7 @@ def require_round_trip(vault: VaultLib, ciphertext: bytes, plaintext: bytes, pat
         ok = False
     if not ok:
         raise PilferError(
-            f"Refusing to replace {path}: new ciphertext does not decrypt to the edit"
+            f"Refusing to replace {rel_path(path)}: new ciphertext does not decrypt to the edit"
         )
 
 
@@ -493,7 +527,9 @@ def _recrypt_whole_file(
                     "File is already vault-encrypted but not with the session password; "
                     "refusing to continue"
                 )
-            print(f"ℹ️  Already re-encrypted (retrying close): {safe_text(vaulted_file_path)}")
+            print(
+                f"ℹ️  Already re-encrypted (retrying close): {safe_text(rel_path(vaulted_file_path))}"
+            )
             # Open left the file 0600; put back the recorded mode and group.
             publish_vault(
                 vaulted_file_path,
@@ -503,12 +539,21 @@ def _recrypt_whole_file(
                 restore=restore or {},
             )
             return True
+        # Same rule as an emptied inline value (recrypt_inline_content): a
+        # truncating redirect or an editor crash is far more likely than a new
+        # secret that is empty. A vault that was empty at open never gets here:
+        # its hash matches.
+        if not new_data_bytes:
+            raise PilferError(
+                f"{rel_path(vaulted_file_path)} is empty. Put its content back, or delete "
+                "the file and run 'pilfer close --confirm-delete'."
+            )
         # The secret that decrypts the backup, under its vault-id label (a 1.2
         # header stays 1.2), as ansible-vault edit does.
         new_encrypted_data = encrypt_like(
             vault, new_data_bytes, normalize_whole_file_vault(old_encrypted_data)
         )
-        print(f"ℹ️  Re-encrypting modified file: {safe_text(vaulted_file_path)}")
+        print(f"ℹ️  Re-encrypting modified file: {safe_text(rel_path(vaulted_file_path))}")
         modified = True
     else:
         new_encrypted_data = old_encrypted_data
@@ -539,7 +584,7 @@ def _recrypt_inline_file(
     confirm_delete: bool = False,
     restore: dict | None = None,
 ) -> bool:
-    """Re-encrypt inline spans. Returns True if any span was modified/removed.
+    """Re-encrypt inline values. Returns True if any was modified/removed.
 
     Idempotent if a prior close already restored/re-encrypted the file (no markers).
     """
@@ -567,7 +612,7 @@ def _recrypt_inline_file(
     meta = json.loads(read_no_follow(inline_meta_path(vaulted_file_path), "inline metadata"))
     if meta.get("format") != INLINE_FORMAT:
         raise PilferError(
-            f"{vaulted_file_path} was opened by an older pilfer, which showed some secrets "
+            f"{rel_path(vaulted_file_path)} was opened by an older pilfer, which showed some secrets "
             "in a form this release reads differently. Close it with the pilfer release "
             "that opened it, or restore the file from its .vault backup."
         )
@@ -579,7 +624,7 @@ def _recrypt_inline_file(
     if MARKER_RE.search(current) is None:
         if not spans:
             raise PilferError(
-                "Inline session metadata has no spans; refusing to treat file as "
+                "Inline session metadata has no values; refusing to treat file as "
                 "already re-encrypted (would clear session while plaintext may remain)."
             )
         unsafe = unsafe_missing_marker_names(current, spans, vault)
@@ -591,7 +636,8 @@ def _recrypt_inline_file(
             if span_id is not None:
                 raise SecretLineDeleted(removed_like[0], span_id)
         print(
-            f"⏭️  Already re-encrypted inline file (retrying close): {safe_text(vaulted_file_path)}"
+            f"⏭️  Already re-encrypted inline file (retrying close): "
+            f"{safe_text(rel_path(vaulted_file_path))}"
         )
         # Open left the file 0600; put back the recorded mode and group.
         publish_vault(
@@ -607,14 +653,14 @@ def _recrypt_inline_file(
     )
 
     if result.removed_vars:
-        print(f"🔍 Detected removal of {len(result.removed_vars)} encrypted vars:")
+        print(f"🔍 Detected removal of {len(result.removed_vars)} inline value(s):")
         for name in result.removed_vars:
             print(f"  - {safe_text(name)}")
 
     if result.modified_count > len(result.removed_vars):
         changed = result.modified_count - len(result.removed_vars)
         print(
-            f"ℹ️  Re-encrypting modified inline vault string(s) in: {safe_text(vaulted_file_path)}"
+            f"ℹ️  Re-encrypting modified inline value(s) in: {safe_text(rel_path(vaulted_file_path))}"
             f" ({changed} changed)"
         )
 
@@ -643,21 +689,43 @@ def _cleanup_entry_backups(vaulted_file_path: str) -> None:
         pass  # not empty: close reports what is left in .vault
 
 
-def _drop_never_opened(entries):
-    """Leave out entries an interrupted open never reached.
+def _drop_nothing_to_close(entries):
+    """Leave out entries that have nothing left to close.
 
     open lists every target before decrypting any. After ctrl-c, the ones it
     had not reached have no backup, sidecar or metadata and are still
     ciphertext: there is nothing to close, and failing on them would leave the
     session open for no reason.
+
+    The same goes for a file whose .vault backup is gone but which is
+    ciphertext again (encrypted by hand, or restored from git): close could
+    only refuse it for ever. Its leftover sidecar and metadata go with it.
     """
     kept = []
     for entry in entries:
+        path = entry["path"]
         if never_opened(entry):
-            print(f"ℹ️  Skipping {safe_text(entry['path'])}: it was never opened.")
+            print(f"ℹ️  Skipping {safe_text(rel_path(path))}: it was never opened.")
+            continue
+        if backup_lost_but_encrypted(entry):
+            print(
+                f"ℹ️  {safe_text(rel_path(path))} is encrypted again and its .vault backup "
+                "is gone: nothing to close."
+            )
+            _cleanup_entry_backups(path)
             continue
         kept.append(entry)
     return kept
+
+
+def _no_session_here_message() -> str:
+    """Why close has nothing to do here: a session open above or below, or none."""
+    above = session_dir_above(os.path.dirname(os.getcwd()))
+    roots = [above] if above else sessions_below()
+    if roots:
+        shown = ", ".join(safe_text(rel_dir(root)) for root in roots[:3])
+        return f"No session in this directory; one is open in {shown}: run 'pilfer close' there."
+    return "No session open. Run 'pilfer open' first."
 
 
 def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = False):
@@ -671,9 +739,9 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
     """
     prepare_project()
     if not session_is_open():
-        raise PilferError("No vault file list found. Run 'pilfer open' first.")
+        raise PilferError(_no_session_here_message())
 
-    entries = _drop_never_opened(load_session())
+    entries = _drop_nothing_to_close(load_session())
     # An interrupted open can leave nothing to close: no password to load then.
     if entries:
         vault = load_vault(vault_password_file_path)
@@ -696,11 +764,21 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
                 # Deleted while open: drop it on request, or say how to get out.
                 if not confirm_delete:
                     raise PilferError(
-                        f"{path} was deleted while open; restore it from git "
-                        "and run 'pilfer close' again, or run 'pilfer close --confirm-delete' "
-                        "to drop it from the session"
+                        f"{rel_path(path)} is gone: it was deleted or moved while open. "
+                        "If you moved or renamed it, move it back and run 'pilfer close' "
+                        "again: the copy at the new name is plaintext, and close does not "
+                        "encrypt it. If you deleted it, restore it from git and run "
+                        "'pilfer close' again, or run 'pilfer close --confirm-delete' to "
+                        "drop it from the session."
                     )
-                print(f"Dropped deleted file from the session: {safe_text(path)}")
+                print(
+                    f"Dropped {safe_text(rel_path(path))} from the session (the file is "
+                    "gone). If it was moved, the file at its new name is still plaintext."
+                )
+            elif not os.path.isfile(encrypted_backup_path(path)):
+                # Some other file still has its backup, so the password check
+                # passed; this one cannot be re-encrypted as it was.
+                raise PilferError(_backup_gone_message([path]))
             elif kind == "inline":
                 if _recrypt_inline_file(
                     path, vault, cwd, confirm_delete=confirm_delete, restore=restore
@@ -721,7 +799,7 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
             failed.append(path)
             write_session(remaining)
         except Exception as e:
-            _emit_warning_block(f"Failed to process {path}:", str(e))
+            _emit_warning_block(f"Failed to process {rel_path(path)}:", str(e))
             failed.append(path)
             write_session(remaining)
             # Continue attempting other files; all failures reported at end.

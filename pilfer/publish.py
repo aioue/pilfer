@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from pilfer.errors import PilferError, safe_text
+from pilfer.errors import PilferError, rel_path, safe_text
 
 # Empty sibling of the vault. Scan skips it. Not the temp prefix:
 # open deletes extensionless .pilfer-rekey-* leftovers, which would drop a
@@ -68,7 +68,9 @@ def write_atomic(
     if os.path.islink(path):
         # open('wb') would follow the link; os.replace would swap the link
         # itself. Both write somewhere other than the file pilfer means.
-        raise PilferError(f"Refusing to operate on symlink (write would follow it): {path}")
+        raise PilferError(
+            f"Refusing to operate on symlink (write would follow it): {rel_path(path)}"
+        )
     directory = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(prefix=TEMP_PREFIX, dir=directory)
     replaced = False
@@ -90,7 +92,7 @@ def write_atomic(
             handle.flush()
             os.fsync(handle.fileno())
         if expected is not None and (os.path.islink(path) or Path(path).read_bytes() != expected):
-            raise PilferError(f"{path} changed during {action}; nothing written. Retry")
+            raise PilferError(f"{rel_path(path)} changed during {action}; nothing written. Retry")
         if publish:
             os.replace(tmp, path)
             replaced = True
@@ -223,7 +225,7 @@ def vault_file_lock(path: str | os.PathLike) -> Iterator[None]:
                 # Print once, not on each inode-recheck retry.
                 if not announced:
                     print(
-                        f"Waiting for another pilfer run (lock {safe_text(str(lock_path))})...",
+                        f"Waiting for another pilfer run (lock {safe_text(rel_path(lock_path))})...",
                         file=sys.stderr,
                         flush=True,
                     )

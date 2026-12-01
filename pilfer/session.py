@@ -8,6 +8,7 @@ metadata. A *.pilfer-open sidecar marks each opened file. find-keys, set and
 status read this state without opening or closing anything.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -15,8 +16,8 @@ import stat
 import sys
 from pathlib import Path
 
-from pilfer.errors import PilferError, safe_text
-from pilfer.inline import find_inline_vault_spans, is_whole_file_vault
+from pilfer.errors import PilferError, rel_path, safe_text
+from pilfer.inline import MARKER_RE, find_inline_vault_spans, is_whole_file_vault
 from pilfer.publish import write_atomic
 
 temp_vault_file_list_path = "vaultedFileList.json"
@@ -30,6 +31,34 @@ OPEN_SIDECAR_SUFFIX = ".pilfer-open"
 
 def session_is_open() -> bool:
     return Path(temp_vault_file_list_path).is_file()
+
+
+def session_dir_above(directory: str) -> str | None:
+    """The nearest directory at or above `directory` that holds a session list, or None."""
+    current = os.path.abspath(directory)
+    while True:
+        candidate = os.path.join(current, temp_vault_file_list_path)
+        # lstat, so a planted symlink does not count as a session.
+        try:
+            if stat.S_ISREG(os.lstat(candidate).st_mode):
+                return current
+        except OSError:
+            pass
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+@contextlib.contextmanager
+def in_directory(directory: str):
+    """Run with `directory` as the working directory (the session helpers are cwd-relative), then go back."""
+    previous = os.getcwd()
+    os.chdir(directory)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
 
 
 def backup_dir_for(vaulted_file_path: str) -> str:
@@ -65,6 +94,15 @@ def write_open_sidecar(vaulted_file_path: str, kind: str) -> None:
     )
 
 
+def read_sidecar_kind(vaulted_file_path: str) -> str:
+    """ "file" or "inline", as the target's sidecar records it; anything unreadable counts as "file"."""
+    try:
+        kind = json.loads(read_capped(open_sidecar_path(vaulted_file_path), "sidecar")).get("kind")
+    except (PilferError, ValueError, AttributeError):
+        return "file"
+    return kind if kind in ("file", "inline") else "file"
+
+
 def remove_file(path: str) -> None:
     """Delete a file pilfer wrote, if it is there.
 
@@ -76,7 +114,10 @@ def remove_file(path: str) -> None:
     except FileNotFoundError:
         pass
     except OSError as exc:
-        print(f"Warning: could not remove {safe_text(path)}: {exc.strerror}", file=sys.stderr)
+        print(
+            f"Warning: could not remove {safe_text(rel_path(path))}: {exc.strerror}",
+            file=sys.stderr,
+        )
 
 
 def sha256_hex(data: bytes) -> str:
@@ -88,17 +129,20 @@ def validate_target_path(vaulted_file_path: str, cwd: Path) -> Path:
     try:
         mode = os.lstat(path).st_mode
     except OSError:
-        raise PilferError(f"Vault file does not exist: {vaulted_file_path}") from None
+        raise PilferError(f"Vault file does not exist: {rel_path(vaulted_file_path)}") from None
     if stat.S_ISLNK(mode):
         raise PilferError(
-            f"Refusing to operate on symlink (decrypt would write through it): {vaulted_file_path}"
+            f"Refusing to operate on symlink (decrypt would write through it): "
+            f"{rel_path(vaulted_file_path)}"
         )
 
     resolved = path.resolve()
     try:
         resolved.relative_to(cwd)
     except ValueError as exc:
-        raise PilferError(f"Refusing path outside project directory: {vaulted_file_path}") from exc
+        raise PilferError(
+            f"Refusing path outside project directory: {rel_path(vaulted_file_path)}"
+        ) from exc
     return resolved
 
 
@@ -297,6 +341,28 @@ def never_opened(entry) -> bool:
     if data is None:
         return False
     return _path_still_vault_ciphertext(entry, data)
+
+
+def backup_lost_but_encrypted(entry) -> bool:
+    """True when the .vault backup is gone but the file is vault ciphertext again.
+
+    Someone encrypted it by hand (or restored it from git) after .vault/ was
+    lost. Close has nothing left to do for it, and refusing would keep the
+    session open for good.
+    """
+    if os.path.isfile(encrypted_backup_path(entry["path"])):
+        return False
+    data = _read_session_file(entry["path"])
+    if data is None:
+        return False
+    if is_whole_file_vault(data):
+        return True
+    # An inline file with a marker still holds an opened value.
+    return (
+        entry.get("kind") == "inline"
+        and bool(find_inline_vault_spans(data))
+        and MARKER_RE.search(data) is None
+    )
 
 
 def still_holds(path: str, contents: bytes, what: str) -> bool:

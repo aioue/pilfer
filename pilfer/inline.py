@@ -831,7 +831,7 @@ def recrypt_inline_content(
     """
     records = {int(r["id"]): r for r in span_records}
     if len(records) != len(span_records):
-        raise ValueError("Duplicate span ids in session metadata")
+        raise ValueError("Duplicate value ids in session metadata")
 
     modified = 0
     replacements = []
@@ -912,7 +912,7 @@ def recrypt_inline_content(
         if plaintext is None:
             raise ValueError(
                 f"Missing # pilfer:vault:{span_id} marker for {name!r}, and the "
-                "session ciphertext for that span could not be decrypted. Refuse "
+                "session ciphertext for that value could not be decrypted. Refuse "
                 "to treat as intentional removal; restore meta/backups or the "
                 "marker before close."
             )

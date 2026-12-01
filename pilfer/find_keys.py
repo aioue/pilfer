@@ -42,11 +42,13 @@ from pilfer.scan import (
     scan_project,
 )
 from pilfer.session import (
+    OPEN_SIDECAR_SUFFIX,
     encrypted_backup_path,
     inline_meta_path,
     load_session,
     open_sidecar_path,
     read_capped,
+    read_sidecar_kind,
     refuse_planted_session_links,
     session_is_open,
 )
@@ -239,16 +241,31 @@ def collect_keys(
         failures.append(path)
         return None
 
+    listed: set[str] = set()
     if session_is_open():
         refuse_planted_session_links()
         for entry in load_session():
             path = os.path.abspath(entry["path"])
+            listed.add(path)
             if wanted and path != wanted:
                 continue
             found = attempt(path, _open_hits, path, entry.get("kind", "file"), include_inline)
             if found is not None:
                 seen.add(path)
                 hits.extend(found)
+
+    def read_open_by_sidecar(path: str) -> None:
+        # A file another session opened (from a directory above or below this
+        # one) is plaintext on disk too: read it as open, not as a closed vault.
+        if path in listed or not os.path.exists(open_sidecar_path(path)):
+            return
+        found = attempt(path, _open_hits, path, read_sidecar_kind(path), include_inline)
+        if found is not None:
+            seen.add(path)
+            hits.extend(found)
+
+    if wanted:
+        read_open_by_sidecar(wanted)
 
     if wanted:
         # Outside the project tree is allowed when it is named.
@@ -261,6 +278,8 @@ def collect_keys(
                 targets.append({"kind": kind, "path": wanted})
     else:
         scan = scan_project(include_encrypted_vars=include_inline, announce_skips=False)
+        for sidecar in sorted(scan.sidecar_files):
+            read_open_by_sidecar(sidecar[: -len(OPEN_SIDECAR_SUFFIX)])
         targets = sorted(scan.targets, key=lambda target: target["path"])
         for path, reason in sorted(scan.unreadable):
             report(f"pilfer: {safe_text(path)}: {reason}")

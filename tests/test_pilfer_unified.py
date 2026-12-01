@@ -221,7 +221,7 @@ class TestSessionSafety(ProjectDirTest):
         self.assertIn("--confirm-delete", refused.stderr)
         closed = self._run("close", "--confirm-delete")
         self.assertEqual(closed.returncode, 0, closed.stderr)
-        self.assertIn("Dropped deleted file", closed.stdout)
+        self.assertIn("Dropped secret.yml from the session", closed.stdout)
         self.assertFalse(os.path.exists("vaultedFileList.json"))
         self.assertFalse(os.path.exists(".vault"))
 
@@ -1704,7 +1704,7 @@ class TestInlineVault(ProjectDirTest):
         self.assertNotIn("Failed to process", combined)
         closed = self._run("close", confirm_delete=True)
         self.assertEqual(closed.returncode, 0, closed.stderr)
-        self.assertIn("🔍 Detected removal of 1 encrypted vars:", closed.stdout)
+        self.assertIn("🔍 Detected removal of 1 inline value(s):", closed.stdout)
         self.assertIn("- db_password", closed.stdout)
         with open("group_vars.yml", "rb") as f:
             after = f.read()
@@ -1787,10 +1787,10 @@ class TestInlineVault(ProjectDirTest):
         os.remove("group_vars.yml")
         refused = self._run("close")
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("was deleted while open", refused.stderr + refused.stdout)
+        self.assertIn("it was deleted or moved while open", refused.stderr + refused.stdout)
         closed = self._run("close", confirm_delete=True)
         self.assertEqual(closed.returncode, 0, closed.stderr)
-        self.assertIn("Dropped deleted file", closed.stdout)
+        self.assertIn("Dropped group_vars.yml from the session", closed.stdout)
         self.assertFalse(os.path.exists("vaultedFileList.json"))
         self.assertFalse(os.path.exists(".vault"))
 
@@ -2120,7 +2120,7 @@ class TestScanOnce(ProjectDirTest):
         result = self.run_pilfer("open", "-p", "vault_pass")
         self.assertEqual(result.returncode, 0, result.stderr)
         for name in ("nested_a", "nested_b"):
-            needle = f"Skipping nested git repo: {os.path.abspath(name)}"
+            needle = f"Skipping nested git repo: {name} "
             self.assertEqual(result.stdout.count(needle), 1, result.stdout)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads mode-000 files")

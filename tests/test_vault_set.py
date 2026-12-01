@@ -935,8 +935,8 @@ class TestVaultSetCLI(VaultSetBase):
             cwd=self.directory,
         )
         self.assertEqual(result.returncode, 1)
-        self.assertIn(b"No vault file list found", result.stderr)
-        self.assertNotIn(b"No vault file list found", result.stdout)
+        self.assertIn(b"No session open", result.stderr)
+        self.assertNotIn(b"No session open", result.stdout)
 
     def test_cli_refusal_does_not_print_plaintext(self) -> None:
         # A parser error quotes the line. An impossible date raises a plain ValueError

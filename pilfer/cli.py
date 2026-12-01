@@ -18,14 +18,18 @@ import ansible.constants as C
 from ansible.utils.path import unfrackpath
 
 from pilfer import __version__, completion, find_keys
-from pilfer.errors import PilferError, safe_multiline, safe_text
+from pilfer.errors import PilferError, rel_dir, safe_multiline, safe_text
 from pilfer.open_close import open_vault_files, recrypt_vault_files
 from pilfer.publish import project_session_lock
 from pilfer.rekey import rekey_vault_files
+from pilfer.scan import open_sidecar_targets
 from pilfer.session import (
+    backup_lost_but_encrypted,
+    in_directory,
     load_session,
     never_opened,
     refuse_planted_session_links,
+    session_dir_above,
     session_is_incomplete,
     session_is_open,
     vault_dir_has_artifacts,
@@ -121,7 +125,8 @@ Examples:
 
 _TOP_NOTES = """
 Run 'pilfer COMMAND --help' for a command's options.
-Vault passwords load the way ansible-vault loads them; the README has the order.
+Vault passwords load the way ansible-vault loads them; the order is in
+https://github.com/aioue/pilfer/blob/master/docs/passwords.md
 Never commit while a session is open, and check close's exit status.
 """
 
@@ -159,15 +164,18 @@ Examples:
 """
 
 _STATUS_NOTES = """
-Status reads the session list in the current directory. It prints paths, never
-values, needs no vault password and changes nothing. The text view tags each
-file whole-file or inline; --json calls these file and inline.
+Status reads the session list in the current directory, else the nearest one
+above it. It also lists files under this directory that a session opened in
+another directory left decrypted (elsewhere). It prints paths, never values,
+needs no vault password and changes nothing. The text view tags each file
+whole-file or inline; --json calls these file and inline.
 
 An incomplete session is one where open was interrupted before it decrypted
-anything; 'pilfer close' clears it. Orphaned means .vault/ holds backups but
-there is no session list (an open that was not closed): run 'pilfer open' for
-recovery steps. --json showing "open": true with an empty
-files list means nothing holds plaintext; 'pilfer close' clears the list.
+anything; 'pilfer close' clears it. Orphaned means plaintext may be left with
+no session list to close it (.vault/ holds backups, or a .pilfer-open file has
+no list above it): run 'pilfer open' for recovery steps. --json "root" is the
+session's directory. "open": true with empty "files" and "elsewhere" means
+nothing holds plaintext; 'pilfer close' clears the list.
 
 Exit status: 0 on success (open or not), 2 on an error.
 """
@@ -396,8 +404,9 @@ def _add_vault_options(parser, help_text: str) -> None:
     group = parser.add_argument_group(
         "Vault password",
         # Hand-wrapped: RawDescriptionHelpFormatter does not wrap group text.
-        "Sources load in ansible-vault's order; see 'Vault passwords' in the\n"
-        "README. A password script named by ansible.cfg runs even with -p; do not\n"
+        "Sources load in ansible-vault's order; see\n"
+        "https://github.com/aioue/pilfer/blob/master/docs/passwords.md\n"
+        "A password script named by ansible.cfg runs even with -p; do not\n"
         "run this in a tree you have not reviewed.",
     )
     group.add_argument(
@@ -507,7 +516,7 @@ def _build_argument_parser():
     open_parser.add_argument(
         "--include-encrypted-vars",
         action="store_true",
-        help="Decrypt inline !vault (encrypt_string) values too",
+        help="Decrypt inline !vault values too",
     )
     _add_quiet_option(open_parser)
     _add_vault_options(open_parser, _DEFAULT_PASSWORD_HELP)
@@ -539,7 +548,7 @@ def _build_argument_parser():
     status_parser.add_argument(
         "--json",
         action="store_true",
-        help="One JSON object: open, incomplete, orphaned, files (file, kind)",
+        help="One JSON object: open, incomplete, orphaned, root, files, elsewhere",
     )
 
     find_parser = command(
@@ -577,7 +586,7 @@ def _build_argument_parser():
     find_parser.add_argument(
         "--include-encrypted-vars",
         action="store_true",
-        help="Also list keys whose value is an inline !vault string",
+        help="Also list keys whose value is an inline !vault value",
     )
     output = find_parser.add_argument_group("Output").add_mutually_exclusive_group()
     output.add_argument(
@@ -926,23 +935,7 @@ def _main(argv=None):
 def _run_status(args) -> int:
     """Report the open session from its list and artifacts. Reads only; no password, no lock."""
     try:
-        refuse_planted_session_links()
-        report = {"open": False, "incomplete": False, "orphaned": False, "files": []}
-        if not session_is_open():
-            # No list but backups: an open that was never closed (or whose list was
-            # deleted). Saying "No session open." here would hide that the files
-            # may still hold plaintext.
-            report["orphaned"] = vault_dir_has_artifacts()
-        else:
-            entries = load_session()
-            report["open"] = True
-            report["incomplete"] = session_is_incomplete(entries)
-            if not report["incomplete"]:
-                report["files"] = [
-                    {"file": os.path.relpath(entry["path"]), "kind": entry.get("kind", "file")}
-                    for entry in entries
-                    if not never_opened(entry)
-                ]
+        report = _status_report()
     except Exception as exc:
         # find-keys' convention: 2 is an error, so a script can tell it from "no session".
         print(f"pilfer: {safe_multiline(str(exc))}", file=sys.stderr)
@@ -950,32 +943,138 @@ def _run_status(args) -> int:
     if args.json:
         print(json.dumps(report))
         return 0
+    _print_status(report)
+    return 0
+
+
+def _status_report() -> dict:
+    """The status of this directory: its session or the one above, and files left open elsewhere."""
+    cwd = os.getcwd()
+    refuse_planted_session_links()
+    report = {
+        "open": False,
+        "incomplete": False,
+        "orphaned": False,
+        "root": None,
+        "files": [],
+        "elsewhere": [],
+    }
+    # The session here, else the nearest one above: a file in a subdirectory
+    # of an open project still holds plaintext.
+    root = cwd if session_is_open() else session_dir_above(os.path.dirname(cwd))
+    listed: set[str] = set()
+    if root is not None:
+        # The session helpers read paths relative to the working directory.
+        with in_directory(root):
+            refuse_planted_session_links()
+            entries = load_session()
+            report["open"] = True
+            report["root"] = os.getcwd()
+            report["incomplete"] = session_is_incomplete(entries)
+            listed = {os.path.abspath(entry["path"]) for entry in entries}
+            if not report["incomplete"]:
+                report["files"] = [
+                    {
+                        "file": os.path.relpath(os.path.abspath(entry["path"]), cwd),
+                        "kind": entry.get("kind", "file"),
+                    }
+                    for entry in entries
+                    if not never_opened(entry) and not backup_lost_but_encrypted(entry)
+                ]
+    for target in open_sidecar_targets():
+        if target in listed:
+            continue
+        # The session that holds it is the nearest list above it. The governing
+        # session's own list does not name it, so that is no owner.
+        owner = session_dir_above(os.path.dirname(target))
+        report["elsewhere"].append(
+            {
+                "file": os.path.relpath(target, cwd),
+                "root": None if owner == report["root"] else owner,
+            }
+        )
+    if root is None:
+        # No list but backups: an open that was never closed (or whose list was
+        # deleted). Saying "No session open." here would hide that the files
+        # may still hold plaintext.
+        report["orphaned"] = vault_dir_has_artifacts()
+    # A sidecar nobody owns is orphaned too.
+    if any(item["root"] is None for item in report["elsewhere"]):
+        report["orphaned"] = True
+    return report
+
+
+def _plural(count: int, one: str, many: str) -> str:
+    return one if count == 1 else many
+
+
+def _print_status(report: dict) -> None:
+    """The text view of _status_report."""
+    cwd = os.getcwd()
     files = report["files"]
-    if report["orphaned"]:
+    printed = False
+    if report["open"]:
+        printed = True
+        here = report["root"] == cwd
+        where = "" if here else f" in {safe_text(rel_dir(report['root']))}"
+        close = "'pilfer close'" if here else "'pilfer close' there"
+        if report["incomplete"]:
+            print(
+                f"Session open{where}, but incomplete: open was interrupted before it "
+                f"decrypted anything. Run {close} to clear it."
+            )
+        elif not files:
+            print(f"Session open{where}: no files hold plaintext. Run {close} to clear it.")
+        else:
+            count = len(files)
+            print(
+                f"Session open{where}: {count} files hold plaintext. "
+                f"Run {close} to re-encrypt them."
+                if count > 1
+                else f"Session open{where}: 1 file holds plaintext. Run {close} to re-encrypt it."
+            )
+            for item in files:
+                kind = "whole-file" if item["kind"] == "file" else safe_text(str(item["kind"]))
+                print(f"  {safe_text(item['file'])}  ({kind})")
+    elsewhere = report["elsewhere"]
+    ownerless = [item["file"] for item in elsewhere if item["root"] is None]
+    # An ownerless sidecar gets its own recovery line below, which covers .vault/ too.
+    if report["orphaned"] and not report["open"] and not ownerless:
+        printed = True
         print(
             "No session list, but .vault/ holds backups from an open that was not "
             "closed; run 'pilfer open' for recovery steps."
         )
-    elif not report["open"]:
+    roots = sorted({item["root"] for item in elsewhere if item["root"]})
+    for root in roots:
+        printed = True
+        names = [item["file"] for item in elsewhere if item["root"] == root]
+        print(
+            f"Session open in {safe_text(rel_dir(root))}: {len(names)} "
+            + _plural(
+                len(names),
+                "file under this directory holds plaintext.",
+                "files under this directory hold plaintext.",
+            )
+            + " Run 'pilfer close' there."
+        )
+        for name in names:
+            print(f"  {safe_text(name)}")
+    if ownerless:
+        printed = True
+        print(
+            "No session list, but "
+            + (
+                "1 file was left open (a .pilfer-open file sits beside it)"
+                if len(ownerless) == 1
+                else f"{len(ownerless)} files were left open (a .pilfer-open file sits beside each)"
+            )
+            + "; run 'pilfer open' for recovery steps."
+        )
+        for name in ownerless:
+            print(f"  {safe_text(name)}")
+    if not printed:
         print("No session open.")
-    elif report["incomplete"]:
-        print(
-            "Session open, but incomplete: open was interrupted before it decrypted "
-            "anything. Run 'pilfer close' to clear it."
-        )
-    elif not files:
-        print("Session open: no files hold plaintext. Run 'pilfer close' to clear it.")
-    else:
-        count = len(files)
-        print(
-            f"Session open: {count} files hold plaintext. Run 'pilfer close' to re-encrypt them."
-            if count > 1
-            else "Session open: 1 file holds plaintext. Run 'pilfer close' to re-encrypt it."
-        )
-        for item in files:
-            kind = "whole-file" if item["kind"] == "file" else safe_text(str(item["kind"]))
-            print(f"  {safe_text(item['file'])}  ({kind})")
-    return 0
 
 
 # set_keys reports past tense; a dry run says what the real run would do.

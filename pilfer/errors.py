@@ -6,6 +6,8 @@ here so every module can use them without importing cli.py.
 cli.py re-exports them; `from pilfer.cli import PilferError, safe_text` keeps working.
 """
 
+import os
+
 
 class PilferError(Exception):
     """Operational failure that should produce a non-zero exit."""
@@ -50,3 +52,25 @@ def capped(lines: list[str], more: str) -> list[str]:
     """The first MAX_FAILURE_LINES lines, then `more` (with {n} the rest), so a mass failure stays short."""
     extra = len(lines) - MAX_FAILURE_LINES
     return lines[:MAX_FAILURE_LINES] + ([more.format(n=extra)] if extra > 0 else [])
+
+
+def rel_path(path) -> str:
+    """A path as messages show it: relative to the current directory when it is inside it, else unchanged."""
+    text = os.fspath(path)
+    if not os.path.isabs(text):
+        return text
+    try:
+        relative = os.path.relpath(text)
+    except ValueError:  # another drive on Windows
+        return text
+    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return text
+    return relative
+
+
+def rel_dir(path) -> str:
+    """A directory as messages show it: relative to the current directory, '..' steps included."""
+    try:
+        return os.path.relpath(os.fspath(path))
+    except ValueError:
+        return os.fspath(path)

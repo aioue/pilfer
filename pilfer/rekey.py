@@ -10,7 +10,7 @@ from pathlib import Path
 import ansible.constants as C
 from ansible.parsing.vault import VaultLib, VaultSecret, is_encrypted
 
-from pilfer.errors import FIX_AND_RERUN, PilferError, capped, safe_multiline, safe_text
+from pilfer.errors import FIX_AND_RERUN, PilferError, capped, rel_path, safe_multiline, safe_text
 from pilfer.inline import (
     block_newline,
     count_vault_values,
@@ -83,7 +83,7 @@ def _rekey_probe_file(
     if kind == "inline":
         ciphertexts = [span.ciphertext for span in find_inline_vault_spans(data)]
         if not ciphertexts:
-            raise PilferError(f"No inline vault spans found in {path}")
+            raise PilferError(f"No inline !vault values found in {rel_path(path)}")
     else:
         ciphertexts = [normalize_whole_file_vault(data)]
     try:
@@ -101,7 +101,7 @@ def _rekey_probe_file(
         nested = count_vault_values(plaintext.decode("utf-8", "replace"))
         if nested:
             raise PilferError(
-                f"{path} is a whole-file vault that contains {nested} inline vault "
+                f"{rel_path(path)} is a whole-file vault that contains {nested} inline vault "
                 "value(s) pilfer cannot rotate inside it. Decrypt it with ansible-vault, "
                 "rekey, and re-encrypt it, or move the file out of the tree."
             )
@@ -110,7 +110,7 @@ def _rekey_probe_file(
     if all(new.decrypts(c) for c in ciphertexts):
         return "already_new", len(ciphertexts), set()
     raise PilferError(
-        f"Neither old nor new password can decrypt every vault value in {path} "
+        f"Neither old nor new password can decrypt every vault value in {rel_path(path)} "
         "(mixed or foreign ciphertext)."
     )
 
@@ -130,7 +130,7 @@ def _rekey_inline_file(path: str, old_vault: VaultLib, new: NewSecret) -> int:
     content = read_no_follow(path, "vault file")
     spans = find_inline_vault_spans(content)
     if not spans:
-        raise PilferError(f"No inline vault spans found in {path}")
+        raise PilferError(f"No inline !vault values found in {rel_path(path)}")
     replacements = []
     plaintexts = []
     for span in spans:
@@ -154,7 +154,9 @@ def _rekey_inline_file(path: str, old_vault: VaultLib, new: NewSecret) -> int:
     # secret under the new password alone.
     new_spans = find_inline_vault_spans(new_content)
     if len(new_spans) != len(plaintexts):
-        raise PilferError(f"re-encrypted {path} has a different number of !vault values; unchanged")
+        raise PilferError(
+            f"re-encrypted {rel_path(path)} has a different number of !vault values; unchanged"
+        )
     for span, plaintext in zip(new_spans, plaintexts, strict=True):
         require_round_trip(
             single_secret_vault(new.secret, span.vault_id), span.ciphertext, plaintext, path
@@ -258,7 +260,7 @@ def rekey_vault_files(
 
     if rotate_password_file and not include_encrypted_vars:
         raise PilferError(
-            "--rotate-password-file requires inline !vault spans to be included "
+            "--rotate-password-file requires inline !vault values to be included "
             "(omit --no-include-encrypted-vars). Otherwise rotating the live "
             "password file would leave inline ciphertext on the old password."
         )
@@ -382,18 +384,18 @@ def rekey_vault_files(
     already = [p for p in plan if p[3] == "already_new"]
     whole = sum(1 for _, k, _, _ in plan if k == "file")
     inline_files = sum(1 for _, k, _, _ in plan if k == "inline")
-    spans = sum(n for _, k, n, _ in plan if k == "inline")
+    values = sum(n for _, k, n, _ in plan if k == "inline")
     print(
         f"ℹ️  Rekey plan: {len(plan)} file(s) "
-        f"({whole} whole-file, {inline_files} inline file(s), {spans} inline span(s)); "
+        f"({whole} whole-file, {inline_files} inline file(s), {values} inline value(s)); "
         f"{len(to_write)} to rewrite, {len(already)} already on new password"
     )
     if dry_run:
         for path, kind, n, status in plan:
             tag = "skip" if status == "already_new" else "rewrite"
             print(
-                f"  - [{kind}/{tag}] {safe_text(path)}"
-                + (f" ({n} spans)" if kind == "inline" else "")
+                f"  - [{kind}/{tag}] {safe_text(rel_path(path))}"
+                + (f" ({n} values)" if kind == "inline" else "")
             )
         print("Dry run only - no files written.")
         return 0
@@ -415,7 +417,7 @@ def rekey_vault_files(
     failed = []
     for path, kind, _n, status in plan:
         if status == "already_new":
-            print(f"⏭️  Already on new password (resume): {safe_text(path)}")
+            print(f"⏭️  Already on new password (resume): {safe_text(rel_path(path))}")
             continue
         try:
             if kind == "inline":
@@ -423,9 +425,12 @@ def rekey_vault_files(
             else:
                 _rekey_whole_file(path, old_vault, new)
             succeeded.append(path)
-            print(f"✅  Re-keyed {safe_text(path)}")
+            print(f"✅  Re-keyed {safe_text(rel_path(path))}")
         except Exception as exc:
-            print(f"Failed to rekey {safe_text(path)}: {safe_multiline(str(exc))}", file=sys.stderr)
+            print(
+                f"Failed to rekey {safe_text(rel_path(path))}: {safe_multiline(str(exc))}",
+                file=sys.stderr,
+            )
             failed.append(path)
 
     if failed:

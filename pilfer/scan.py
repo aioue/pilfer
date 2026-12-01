@@ -11,7 +11,7 @@ from pathlib import Path
 import ansible.constants as C
 
 from pilfer import session
-from pilfer.errors import PilferError, safe_text
+from pilfer.errors import PilferError, rel_dir, rel_path, safe_text
 from pilfer.inline import (
     MARKER_PREFIX,
     VAULT_HEADER_PREFIX,
@@ -23,6 +23,7 @@ from pilfer.publish import LOCK_SUFFIX, TEMP_PREFIX
 from pilfer.session import (
     OPEN_SIDECAR_SUFFIX,
     refuse_planted_session_links,
+    session_dir_above,
     session_is_open,
     temp_hidden_encrypted_copies_directory_path,
     too_large_message,
@@ -207,7 +208,7 @@ def scan_project(include_encrypted_vars: bool = False, announce_skips: bool = Tr
                 result.nested_skipped.append(child)
                 if announce_skips:
                     print(
-                        f"⏭️  Skipping nested git repo: {safe_text(child)}"
+                        f"⏭️  Skipping nested git repo: {safe_text(rel_path(child))}"
                         f" (run 'pilfer open' from that directory instead)"
                     )
                 continue
@@ -302,6 +303,37 @@ def scan_project(include_encrypted_vars: bool = False, announce_skips: bool = Tr
     return result
 
 
+def open_sidecar_targets() -> list[str]:
+    """Absolute paths of the files under the current directory that have a *.pilfer-open sidecar.
+
+    Names only: nothing is read, so status and close can ask it cheaply. It
+    skips the same directories as scan_project.
+    """
+    found = []
+    for dirpath, dirnames, filenames in os.walk(os.path.abspath(os.getcwd())):
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in _SKIP_DIR_NAMES and not _is_nested_git_checkout(os.path.join(dirpath, d))
+        ]
+        for name in filenames:
+            sidecar = os.path.join(dirpath, name)
+            if name.endswith(OPEN_SIDECAR_SUFFIX) and is_regular_file(sidecar):
+                found.append(sidecar[: -len(OPEN_SIDECAR_SUFFIX)])
+    return sorted(found)
+
+
+def sessions_below() -> list[str]:
+    """Absolute directories of the sessions that hold files under the current directory open."""
+    return sorted(
+        {
+            root
+            for target in open_sidecar_targets()
+            if (root := session_dir_above(os.path.dirname(target)))
+        }
+    )
+
+
 def describe_skipped_vault_values(scan: ProjectScan) -> str:
     total = sum(count for _path, count in scan.skipped_vault_values)
     shown = ", ".join(
@@ -387,16 +419,34 @@ def assert_no_orphaned_open_state(scan: ProjectScan | None = None):
     if not marker_files and not sidecar_files and not has_vault:
         return
 
+    # Sidecars whose session list is in another directory: that session is
+    # open, not lost. Send the user to close it there.
+    owners = {path: session_dir_above(os.path.dirname(path)) for path in sidecar_files}
+    owned = [path for path in sidecar_files if owners[path]]
+    if owned:
+        root = owners[owned[0]]
+        files = [
+            safe_text(rel_path(path[: -len(OPEN_SIDECAR_SUFFIX)]))
+            for path in owned
+            if owners[path] == root
+        ]
+        raise PilferError(
+            f"A session is open in {safe_text(rel_dir(root))} and holds "
+            + ", ".join(files[:5])
+            + (" ..." if len(files) > 5 else "")
+            + "; run 'pilfer close' there first."
+        )
+
     details = []
     if marker_files:
-        shown = marker_files[:5]
+        shown = [safe_text(rel_path(path)) for path in marker_files[:5]]
         details.append(
             "leftover # pilfer:vault: markers in: "
             + ", ".join(shown)
             + (" ..." if len(marker_files) > 5 else "")
         )
     if sidecar_files:
-        shown = sidecar_files[:5]
+        shown = [safe_text(rel_path(path)) for path in sidecar_files[:5]]
         details.append(
             f"leftover {OPEN_SIDECAR_SUFFIX} locks: "
             + ", ".join(shown)
@@ -407,8 +457,11 @@ def assert_no_orphaned_open_state(scan: ProjectScan | None = None):
     raise PilferError(
         "Orphaned open state detected (no vaultedFileList.json session) but "
         + "; ".join(details)
-        + ". Restore vaultedFileList.json from backup if you have it and run "
-        "'pilfer close', or manually re-encrypt / restore secrets before opening."
+        + ". These files may hold plaintext. If you still have vaultedFileList.json, "
+        "put it back and run 'pilfer close'. Otherwise encrypt each file again "
+        "(ansible-vault encrypt, or restore it from git), remove any # pilfer:vault: "
+        "markers, delete the leftover *.pilfer-open files and .vault/, then run "
+        "'pilfer open'."
     )
 
 
