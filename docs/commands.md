@@ -1,0 +1,178 @@
+# Commands
+
+What each command prints, the JSON shapes, the reasoning behind them, and rules that cross commands. Options, examples and exit statuses are in `pilfer COMMAND --help`. Back to the [README](../README.md).
+
+## open and close
+
+- `open` refuses when a session is open in a parent or child directory and holds files under the current directory: `A session is open in <dir> and holds <files>; run 'pilfer close' there first.`
+- A partial `open` says: `Failed to decrypt N of M file(s); K file(s) are open. To open the rest: run 'pilfer close', fix the errors above, then run 'pilfer open' again.`
+- `close` run from a directory with no session list names the directory of a session above or below: `No session in this directory; one is open in <dir>: run 'pilfer close' there.`
+- Paths in messages are relative to the current directory.
+- For a file that is gone, an emptied vault file and lost `.vault/` backups, see [Recovery](safety.md#recovery).
+- `close --confirm-delete` on an inline value prints `🔍 Detected removal of 1 inline value(s):` and lists the keys.
+
+## status
+
+`pilfer status` needs no vault password, changes nothing and never prints a value. It reports the session in the current directory, or the nearest one in a directory above it:
+
+```
+$ pilfer status
+Session open: 2 files hold plaintext. Run 'pilfer close' to re-encrypt them.
+  group_vars/all/vault.yml  (whole-file)
+  inline.yml  (inline)
+```
+
+From a subdirectory the message names the directory, for example `Session open in ../..: 2 files hold plaintext. Run 'pilfer close' there to re-encrypt them.`
+
+It also lists files under the current directory that a session started somewhere else left open:
+
+```
+Session open in roles/web: 1 file under this directory holds plaintext. Run 'pilfer close' there.
+```
+
+And files with a leftover `.pilfer-open` sidecar and no session list at all:
+
+```
+No session list, but 1 file was left open (a .pilfer-open file sits beside it); run 'pilfer open' for recovery steps.
+```
+
+The other messages:
+
+```
+No session open.
+Session open: no files hold plaintext. Run 'pilfer close' to clear it.
+Session open, but incomplete: open was interrupted before it decrypted anything. Run 'pilfer close' to clear it.
+```
+
+- If `.vault/` holds leftover backups but there is no session list, `status` says so and `--json` sets `"orphaned": true`.
+- A file that is encrypted again and whose `.vault` backup is gone is not counted as holding plaintext.
+- Running `open` again also clears an incomplete session while the listed files are still ciphertext.
+- A damaged session list is an error and exits 2.
+
+`--json` prints one object:
+
+```json
+{"open": true, "incomplete": false, "orphaned": false, "root": "/path/to/project", "files": [{"file": "...", "kind": "file"}], "elsewhere": []}
+```
+
+- `files` lists the files of the session reported. `kind` is `file` or `inline`.
+- `root` is the directory of that session, or null when there is none.
+- `elsewhere` lists `{"file": "...", "root": "/dir" or null}` for files under the current directory that another directory's session opened. `root` is null when no session list was found for the file.
+- `orphaned` is true when `.vault/` holds backups with no session list, or when an `elsewhere` entry has no root.
+- Plaintext is on disk whenever `files` or `elsewhere` is non-empty, or `orphaned` is true.
+
+## find-keys
+
+`pilfer find-keys` prints the file and key name for each match. It never prints a value, a length or a hash. To read a value, see [get](#get).
+
+Text output:
+
+```
+group_vars/all/vault.yml: ha_token  (open)
+inline/app.yml: db_token  (inline)
+t.yml: api_token
+```
+
+- `[` in a pattern is literal, so `--path 'users[0].*'` matches `users[0].name`. `-E` patterns match anywhere in the name; anchor with `^...$`.
+- `-l` prints only file names and cannot be combined with `--json`.
+- Each `--json` line has `file`; `key`, the last name; `path`, the names and list indexes from the file root; `kind`, `file` or `inline`; `open`, true when read from an open session; and `vault_id`, `default` for a file with no label.
+- A vault file it cannot read or decrypt is named on stderr and gives exit status 2, even when other files matched. Exit status 141 means its output pipe closed early, as with `| head`. See [Unreadable files](#unreadable-files).
+- Text output escapes characters Python treats as non-printable (`\x1b`, U+202E). `--json` uses standard JSON escapes.
+- A file left open by a session in another directory is read from its plaintext and tagged `(open)` too. `get` and `update` refuse it as open.
+- Keys whose value is an inline `!vault` value are skipped unless you pass `--include-encrypted-vars`; they are tagged `(inline)`.
+
+A whole-file vault hides its key names from `grep`. `find-keys` decrypts each file in memory, so it shows those names to anyone who has the password. Pilfer has no value search, because that would let you guess a secret. `pilfer get` reads one value by its exact key name.
+
+`find-keys` can print a path that starts with `[N]` for a file whose top level is a list. `set` and `update` refuse those; edit the file in a `pilfer open` session.
+
+## get
+
+`pilfer get KEY` is for piping a secret into another command, so it never lands in your shell history, a file or a terminal.
+
+- On a terminal it refuses to print and reads no password, because it would show the secret on screen. `--show` overrides this.
+- The refusal for a mapping, list, null or empty string does not show the value.
+- The value is decrypted in memory only and never written to a file or to stderr.
+- `--file`, `--include-encrypted-vars` and the vault options behave as for `update`.
+
+## update
+
+`pilfer update KEY [VALUE]` replaces an existing key in whichever vault file holds it. It never creates a key; use `pilfer set FILE KEY` for that. It replaces only a single (scalar) value.
+
+- A key path that touches a YAML anchor, alias or `<<` merge is refused, in whole-file vaults and in files with inline values alike. Edit those in a `pilfer open` session.
+- A file that might hold the key but cannot be read is named in the refusal; see [Unreadable files](#unreadable-files).
+
+## set
+
+`pilfer set FILE KEY` adds or replaces a key in a whole-file vault without opening a session.
+
+- Pilfer creates missing mappings along the path. It refuses a path whose parent is not a mapping, or whose list index is out of range.
+- The value stays in memory and is saved as a string, even if it looks like a YAML boolean or number.
+- Replacing an existing scalar preserves any inline comment on its line.
+- `!unsafe "0123"`, `!unsafe "yes"` and `!unsafe` dates are stored as plain quoted strings, because Ansible would otherwise retype them.
+- Pilfer replaces the file while preserving its mode. Hard links continue to point to the old content.
+- If the operation fails, the original ciphertext remains unchanged.
+- Piping a value in works with `echo`, because one trailing newline is dropped.
+
+### Set values from Python
+
+Scripts that already hold a secret can use the in-process API to keep it out of command arguments:
+
+```python
+from pilfer.vault_set import set_keys
+
+set_keys(path, {key: value}, password_file)
+```
+
+- `password_file` can be a password file or script path, a `pilfer.vault_secrets.VaultSources` (password files, vault ids, prompt), or `None` for Ansible's config.
+- Ansible reads its config once, when it is first imported, so a script gets the `ansible.cfg` of the directory it imported pilfer from.
+- Failures and refusals raise `PilferError`. This includes an unreadable password file when no other source loads, a failing password script and failed encryption.
+
+To check whether an update can be made before an action you cannot undo, such as minting a token, call `set_keys` with a placeholder value and `check_only=True`. This performs the edit and encryption and writes a temporary ciphertext file beside the vault, but skips the final rename. It can therefore catch problems such as a read-only directory or a full disk.
+
+## Preview a change, and unchanged values
+
+`--dry-run` on `set` and `update` runs every check of a real run and stops before writing. It prints `would update KEY in FILE` or `would add KEY in FILE`.
+
+- It never reads stdin, so nothing prompts. A VALUE on the command line is checked too. Without one, pilfer prints `The value was not checked: stdin was not read.`
+- It still needs the vault password for a whole-file vault, and it refuses what a real run refuses: a missing file, an ambiguous or missing key, a bad path, a file open in a session.
+
+When the new value equals the stored one, `set` and `update` print `unchanged KEY in FILE` and exit 0 without rewriting the file, with `--dry-run` too. Git sees no new vault blob and the modification time stays. The comparison happens in memory. A plain value and an `!unsafe` one differ, so switching between them counts as a change.
+
+## Without a terminal
+
+Pilfer does not wait for input it cannot get. With no terminal, a command that would have to ask stops at once with an error that names the alternative. `set`, `update` and `rekey` say what to do in their own help. The rule that crosses commands:
+
+- A password is never read from piped input, so a value piped to `set` or `update` cannot be taken for one. Use `-p FILE` or `--vault-id LABEL@FILE` instead of `-J` or `--vault-id LABEL@prompt`.
+
+Behaviour at a terminal is unchanged. Piping a value to `set` while typing the password at the terminal still works.
+
+## Unreadable files
+
+Pilfer reads every file in the tree to find vaults. A file that cannot be opened is unreadable, and so is a directory that cannot be listed. A file over 64 MiB is unreadable only if its first 64 MiB holds `$ANSIBLE_VAULT;` or a pilfer marker; otherwise it is skipped as not a vault.
+
+- `rekey` refuses to start if any file is unreadable, whatever its name, and lists up to five.
+- `open` warns about up to five, then gives a count. If it found no readable vault, it exits 1 with `No readable vault files found`.
+- `find-keys` treats a `.yml`, `.yaml` or `.json` file, or one with no extension, as a possible vault, dotfiles with those extensions included. It names an unreadable one and exits 2. Other files, such as `.env`, only warn.
+- `update` refuses when a file it could not read or decrypt might hold the key; pass `--file FILE`.
+- A whole-file vault whose name has a binary suffix (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed. `rekey` refuses while one is in the tree, and `find-keys` and `open` warn about it. Use `ansible-vault rekey`, or move it out of the tree.
+- Symlinks are not followed, so `rekey` does not see a vault reached only through a symlink to outside the tree.
+
+## Shell completion
+
+`pilfer completion` prints the script; save it where your shell looks, then open a new shell. Create the directory first if it does not exist.
+
+```bash
+pilfer completion zsh > ~/.zfunc/_pilfer
+pilfer completion bash > ~/.local/share/bash-completion/completions/pilfer
+```
+
+- zsh: add `fpath=(~/.zfunc $fpath)` above `compinit` in `~/.zshrc`.
+- bash: the path above is read by the `bash-completion` package, which stock macOS bash lacks.
+- With no shell named, the script is for the shell in `$SHELL`. Other shells than `bash` and `zsh` are refused.
+- It completes commands, options and file paths, never key names.
+
+## For AI agents
+
+`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find and change secrets with `find-keys`, `update` and `set`, without printing values. It allows agents to use `get` only to pipe a value into another command's stdin or environment, and to tell the user how to see a value themselves.
+
+The guide's `paths` frontmatter is read by Claude Code only. It activates the skill once a session works with an Ansible file (`ansible.cfg`, a `.yml` or `.yaml` file, `group_vars/`, `host_vars/`), so the skill is not listed in projects that have none. Other agents ignore the field and list the skill everywhere it is installed.

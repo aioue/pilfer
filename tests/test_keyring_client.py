@@ -530,7 +530,7 @@ class TestThroughAnsible(KeyringTest):
 
     def test_pilfer_reports_a_missing_password_as_ansible_does(self):
         # "did not find a secret" is ansible-core's wording for the client's exit
-        # code 2, which the README quotes; this is the one check that 2 reaches
+        # code 2, which docs/passwords.md quotes; this is the one check that 2 reaches
         # Ansible as "not found".
         self.write_cfg(f"vault_password_file = {self.client}\n")
         self.write("secret.yml", only("x").encrypt(b"token: x\n"))
