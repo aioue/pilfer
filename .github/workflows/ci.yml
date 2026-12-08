@@ -5,6 +5,8 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  # Started by bot-pr-merge.yml after a Dependabot merge, which raises no push.
+  workflow_dispatch:
 
 permissions:
   contents: read
