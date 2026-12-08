@@ -88,6 +88,20 @@ jobs:
         echo "Running compatibility tests separately..."
         python -m unittest test_pilfer_unified.TestCompatibility -v
 
+  # One stable name for the "master checks" ruleset to require. The matrix job
+  # names carry their Python and ansible-core versions, so requiring them
+  # directly breaks (every PR blocked) whenever the matrix changes.
+  test-matrix:
+    name: Test matrix
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every matrix job to pass
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: test "$RESULT" = success
+
   lint:
     name: Code Quality
     runs-on: ubuntu-latest
