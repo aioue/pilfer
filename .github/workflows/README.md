@@ -35,9 +35,9 @@ Settings > Code security; GitHub refuses advanced-setup results while it is on.
 - Config: [`.github/codeql/codeql-config.yml`](../codeql/codeql-config.yml) (`paths-ignore: tests`)
 - Complements Bandit (Python-specific rules) in `test.yml`
 
-### `auto-merge.yml` - Dependabot and CodeQL action bumps
+### `bot-pr-merge.yml` - Dependabot merges
 
-Enables auto-merge on Dependabot pull requests for minor and patch updates after required checks pass. Major version bumps stay for review. A pip release note that says "breaking change" also stays for review. The same phrase on a GitHub Action pin does not, including `codeql-action`: the pin is the whole diff, and a pin that breaks CI never satisfies the required checks.
+Calls the shared [bot-pr-merge](https://github.com/aioue/.github) workflow after CI finishes on a pull request. It merges a Dependabot PR once every check on its head commit has passed. Major updates, and updates with no stated update type, stay for review. After a merge it starts `ci.yml`, `test.yml` and a `release.yml` dry run on master, because GITHUB_TOKEN merges raise no push event.
 
 ### `release.yml` - Release and PyPI publish
 
@@ -65,9 +65,9 @@ Tag pushes publish. Manual `workflow_dispatch` validates and builds only.
 
 | Workflow | Push/PR | Tags | Manual |
 |----------|---------|------|--------|
-| `ci.yml` | main, master | - | - |
+| `ci.yml` | main, master | - | yes |
 | `test.yml` | main, master | - | yes |
-| `auto-merge.yml` | Dependabot PRs | - | - |
+| `bot-pr-merge.yml` | after CI on a PR | - | - |
 | `codeql.yml` | main, master (+ weekly) | - | - |
 | `release.yml` | - | `v*` | yes (dry-run) |
 
