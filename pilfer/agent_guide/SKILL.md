@@ -66,7 +66,7 @@ Key paths use Jinja syntax: `db_password`, `a.b.c`, `users[0].password`, `a['dot
 - The key is in several files: it lists them. Repeat with `--file FILE`.
 - The key does not exist: `update` never creates one. Run `pilfer set FILE KEY`.
 - The key exists only as an inline `!vault` value: add `--include-encrypted-vars`.
-- A file could not be read or decrypted, or a directory listed, and might hold the key: `update` refuses and names it. Fix it or pass `--file FILE`.
+- A file could not be read or decrypted, or a directory listed, and might hold the key: `update` and `get` refuse and name it. If the key was found in one readable file, the refusal names that file and ends with the command to run, such as `pilfer update --file group_vars/all/vault.yml db_password`. Use it when that file holds the copy the user means; otherwise tell the user. With matches, `find-keys` exit 2 adds the same advice.
 - The file is open in a session: see below.
 
 ## Pipe a value into a command

@@ -933,6 +933,61 @@ class TestUpdateHardening(FindKeysBase):
         self.assertEqual(other.read_bytes(), other_before)
         self.assertEqual(self._update("--file", "secrets.yml", "tail", "v")[0], 0)
 
+    def _get_piped(self, *args: str):
+        out, err = _Stdout(), io.StringIO()
+        with mock.patch.object(sys, "stdout", out), contextlib.redirect_stderr(err):
+            code = main(["get", "-p", str(self.password), *args])
+        return code, out.buffer.getvalue(), err.getvalue()
+
+    def test_refusal_names_the_found_copy_and_the_command_that_uses_it(self) -> None:
+        (self.directory / "other.yml").write_bytes(
+            _vault("a-different-password").encrypt(b"tail: stale\n")
+        )
+        expected = (
+            "tail is in secrets.yml, but may also be in 1 file(s) that could not be read:\n"
+            "  other.yml\n"
+            "If secrets.yml holds the copy you want, {verb} it with --file "
+            "(and your other options):\n"
+            "  pilfer {command} --file secrets.yml tail"
+        )
+        code, out, err = self._get_piped("tail")
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn(expected.format(verb="read", command="get"), err)
+        code, _, err = self._update("tail", "v")
+        self.assertEqual(code, 1)
+        self.assertIn(expected.format(verb="update", command="update"), err)
+        self._assert_untouched()
+        # The suggested command works as printed.
+        code, out, _ = self._get_piped("--file", "secrets.yml", "tail")
+        self.assertEqual((code, out), (0, b"done"))
+
+    def test_suggested_command_quotes_the_file_and_adds_the_inline_flag(self) -> None:
+        self.vault.unlink()
+        self._inline("my vars.yml")
+        (self.directory / "other.yml").write_bytes(
+            _vault("a-different-password").encrypt(b"x: 1\n")
+        )
+        code, _, err = self._get_piped("--include-encrypted-vars", "api.token")
+        self.assertEqual(code, 1)
+        self.assertIn("  pilfer get --include-encrypted-vars --file 'my vars.yml' api.token", err)
+        self.assertNotIn(INLINE_SECRET, err)
+
+    def test_find_keys_says_how_to_use_a_match_when_a_file_failed(self) -> None:
+        (self.directory / "other.yml").write_bytes(
+            _vault("a-different-password").encrypt(b"tail: stale\n")
+        )
+        note = "to get or update a key listed above, pass --file FILE"
+        code, out, err = self._find("tail")
+        self.assertEqual(code, 2)
+        self.assertEqual(out.splitlines(), ["secrets.yml: tail"])
+        self.assertIn(
+            "pilfer: 1 file(s) could not be read, so matches in them are not listed; " + note,
+            err,
+        )
+        code, _, err = self._find("no_such_key")
+        self.assertEqual(code, 2)
+        self.assertNotIn(note, err)
+
     def test_dry_run_checks_the_given_value(self) -> None:
         code, _, err = self._update("--dry-run", "tail", "")
         self.assertEqual(code, 1)
