@@ -153,9 +153,18 @@ Pilfer reads every file in the tree to find vaults. A file that cannot be opened
 - `rekey` refuses to start if any file is unreadable, whatever its name, and lists up to five.
 - `open` warns about up to five, then gives a count. If it found no readable vault, it exits 1 with `No readable vault files found`.
 - `find-keys` treats a `.yml`, `.yaml` or `.json` file, or one with no extension, as a possible vault, dotfiles with those extensions included. It names an unreadable one and exits 2. Other files, such as `.env`, only warn.
-- `update` refuses when a file it could not read or decrypt might hold the key; pass `--file FILE`.
+- `update` and `get` refuse when a file they could not read or decrypt might hold the key. When the key was found in one readable file, the refusal names that file and the command that uses it:
+
+  ```
+  Error: db_password is in group_vars/all/vault.yml, but may also be in 1 file(s) that could not be read:
+    other/vault.yml
+  If group_vars/all/vault.yml holds the copy you want, read it with --file (and your other options):
+    pilfer get --file group_vars/all/vault.yml db_password
+  ```
+- `find-keys` still lists the matches it found. When there are any, it adds `pilfer: N file(s) could not be read, so matches in them are not listed; to get or update a key listed above, pass --file FILE`.
 - A whole-file vault whose name has a binary suffix (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed. `rekey` refuses while one is in the tree, and `find-keys` and `open` warn about it. Use `ansible-vault rekey`, or move it out of the tree.
 - Symlinks are not followed, so `rekey` does not see a vault reached only through a symlink to outside the tree.
+- Directories named `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.vault` and `.ansible` (installed collections and roles) are not read at all, so a vault there is neither found nor unreadable. See [Safety](safety.md#surprising-by-design-behaviours).
 
 ## Shell completion
 

@@ -37,6 +37,7 @@ pilfer find-keys --json '*token*'
 - Keys that are inline `!vault` values are skipped unless you pass `--include-encrypted-vars`. Inline values are read only from `.yml`, `.yaml`, `.json` and extensionless files; a whole-file vault can have any name. `get` and `update` read an inline value in a file of another name when you name it with `--file FILE`.
 - Exit status: 0 a key matched, 1 none matched, 2 an error. An unreadable possible vault file, or a directory that could not be listed, is an error (exit 2); unreadable non-vault files only warn (a file over 64 MiB counts as unreadable only if its first 64 MiB holds `$ANSIBLE_VAULT;` or a pilfer marker). A vault header is recognised by `$ANSIBLE_VAULT` alone, as Ansible does. It exits 141 if its output pipe closes early.
 - With `--include-encrypted-vars`, `find-keys` warns about `!vault` values other than `key: !vault |` blocks: list items, flow values, `|-`, `|+` and `>` blocks, and JSON `__ansible_vault` values; their keys are not searched. `rekey` refuses while any exist, and refuses a whole-file vault whose plaintext holds inline vault values. It does not rekey `key: !vault |` blocks in a file of another name (a README, a `.txt`); it prints a note naming those files, so tell the user if one holds real values.
+- The tree walk skips nested git checkouts and directories named `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.vault` and `.ansible`. `.ansible/` holds installed collections and roles, whose test fixtures can be vaults on other passwords; their keys are never found, and they do not make `get` or `update` refuse. Name such a file with `--file FILE` to read it.
 - A whole-file vault with a binary file name (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed: `rekey` refuses while one is in the tree (use `ansible-vault rekey` or move it out), and `find-keys` and `open` warn. Symlinks are not followed, so `rekey` misses a vault reached only through a symlink to outside the tree.
 
 ## Change a value
@@ -65,7 +66,7 @@ Key paths use Jinja syntax: `db_password`, `a.b.c`, `users[0].password`, `a['dot
 - The key is in several files: it lists them. Repeat with `--file FILE`.
 - The key does not exist: `update` never creates one. Run `pilfer set FILE KEY`.
 - The key exists only as an inline `!vault` value: add `--include-encrypted-vars`.
-- A file could not be read or decrypted, or a directory listed, and might hold the key: `update` refuses and names it. Fix it or pass `--file FILE`.
+- A file could not be read or decrypted, or a directory listed, and might hold the key: `update` and `get` refuse and name it. If the key was found in one readable file, the refusal names that file and ends with the command to run, such as `pilfer update --file group_vars/all/vault.yml db_password`. Use it when that file holds the copy the user means; otherwise tell the user. With matches, `find-keys` exit 2 adds the same advice.
 - The file is open in a session: see below.
 
 ## Pipe a value into a command
@@ -85,6 +86,7 @@ pilfer get db_password | { IFS= read -r -d '' DB_PASSWORD; export DB_PASSWORD; .
 Join these with `;`, not `&&`: `read` returns 1 at the end of input even when it read the value. `read -d` needs bash or zsh; in plain `sh`, run the line with `bash -c`.
 
 - Never pass `--show`, never redirect it to a file, never put it in a command-line argument or `$(...)`, never `export` it in your own shell, and never pipe it into anything that prints it (`cat`, `echo`, `tee`, `head`, a pager) or into your own output.
+- To read its error messages, send stderr to a file: `pilfer get KEY >/dev/null 2>err.txt`, or run the line under `bash -c`. Never `pilfer get KEY 2>&1 >/dev/null | ...` in zsh: zsh's MULTIOS sends stdout into the pipe as well as to `/dev/null`, so the value is printed.
 - Never use it to "check" a value. To see whether a key exists, use `find-keys`.
 - It finds the key as `update` does (same `--file`, `--include-encrypted-vars` and vault options, and the same refusals), so use `find-keys` first if you do not know the file.
 - On a terminal it refuses to print. Piped, it writes the exact value with no trailing newline. It prints only a string, number or boolean; a mapping, list, null or empty string is refused (exit 1). A string prints as its exact text, a number or boolean as YAML writes it (`5432`, `true`).

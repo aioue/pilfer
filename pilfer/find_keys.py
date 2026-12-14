@@ -21,6 +21,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import sys
 from dataclasses import dataclass
 
@@ -386,6 +387,14 @@ def run_find_keys(args) -> int:
                 )
                 print(f"{safe_text(_shown(hit.file))}: {safe_text(rendered)}{tags}")
     if failures:
+        if hits:
+            # The matches above are real, but the list may be incomplete, and get
+            # and update refuse for the same reason. Say how to use a listed copy.
+            print(
+                f"pilfer: {len(failures)} file(s) could not be read, so matches in them "
+                "are not listed; to get or update a key listed above, pass --file FILE",
+                file=sys.stderr,
+            )
         return 2
     if not hits:
         print("pilfer: no key matched", file=sys.stderr)
@@ -449,11 +458,25 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
     if failed and not args.file:
         # The key may be in a file we could not read too; updating only the
         # readable copy would leave a stale one behind (and reading it could
-        # return the stale value).
+        # return the stale value). Still a refusal, but name the copy that was
+        # found and the exact command that uses it, so the way out is one paste.
+        found = _shown(targets[0].file)
         listing = _listing(_shown(name) for name in failed)
+        command = " ".join(
+            [
+                "pilfer",
+                "update" if updating else "get",
+                *(["--include-encrypted-vars"] if targets[0].kind == "inline" else []),
+                "--file",
+                shlex.quote(safe_text(found)),
+                shlex.quote(safe_text(args.key)),
+            ]
+        )
         raise PilferError(
-            f"{shown} may also be in {len(failed)} file(s) that could not be read; "
-            f"fix them or pass --file FILE to choose one:\n{listing}"
+            f"{shown} is in {safe_text(found)}, but may also be in {len(failed)} file(s) "
+            f"that could not be read:\n{listing}\n"
+            f"If {safe_text(found)} holds the copy you want, {verb} it with --file "
+            f"(and your other options):\n  {command}"
         )
     return targets[0]
 
