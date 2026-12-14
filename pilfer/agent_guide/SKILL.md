@@ -86,6 +86,7 @@ pilfer get db_password | { IFS= read -r -d '' DB_PASSWORD; export DB_PASSWORD; .
 Join these with `;`, not `&&`: `read` returns 1 at the end of input even when it read the value. `read -d` needs bash or zsh; in plain `sh`, run the line with `bash -c`.
 
 - Never pass `--show`, never redirect it to a file, never put it in a command-line argument or `$(...)`, never `export` it in your own shell, and never pipe it into anything that prints it (`cat`, `echo`, `tee`, `head`, a pager) or into your own output.
+- To read its error messages, send stderr to a file: `pilfer get KEY >/dev/null 2>err.txt`, or run the line under `bash -c`. Never `pilfer get KEY 2>&1 >/dev/null | ...` in zsh: zsh's MULTIOS sends stdout into the pipe as well as to `/dev/null`, so the value is printed.
 - Never use it to "check" a value. To see whether a key exists, use `find-keys`.
 - It finds the key as `update` does (same `--file`, `--include-encrypted-vars` and vault options, and the same refusals), so use `find-keys` first if you do not know the file.
 - On a terminal it refuses to print. Piped, it writes the exact value with no trailing newline. It prints only a string, number or boolean; a mapping, list, null or empty string is refused (exit 1). A string prints as its exact text, a number or boolean as YAML writes it (`5432`, `true`).
