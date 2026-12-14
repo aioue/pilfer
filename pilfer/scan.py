@@ -37,6 +37,14 @@ _SKIP_DIR_NAMES = {
     "venv",
     "node_modules",
     "__pycache__",
+    # Ansible's own install and cache directory, the Ansible analogue of .venv:
+    # a project-local collections_path or roles_path (./.ansible/collections) and
+    # ansible-lint's project cache (.ansible/{collections,modules,roles}) put
+    # third-party collections here. Their test fixtures include vaults on other
+    # passwords (ansible.windows win_copy), which made every get and update in
+    # the project refuse ("may also be in 2 file(s) that could not be read") and
+    # open and rekey fail on files nobody edits. Not the project's vaults.
+    ".ansible",
 }
 
 

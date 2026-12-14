@@ -55,6 +55,7 @@ It is also refused with `--no-include-encrypted-vars`, and when nested git check
 ## Scope
 
 - Nested git checkouts are skipped. Run `pilfer rekey` from those directories separately.
+- `.ansible/` directories are skipped, at any depth. They hold collections and roles that `ansible-galaxy` or `ansible-lint` installed, whose test fixtures can be vaults on other passwords. Rekey the source of an installed collection, not the installed copy.
 - Leftover `.pilfer-rekey-*` temp files are never vault targets.
 
 ## Passwords held outside a file

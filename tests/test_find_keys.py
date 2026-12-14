@@ -953,6 +953,86 @@ class TestUpdateHardening(FindKeysBase):
         self.assertEqual(self._plain()["tail"], "v")
 
 
+class TestAnsibleInstallDirIsSkipped(FindKeysBase):
+    """`.ansible/` holds installed collections, as .venv holds packages: never searched.
+
+    The reported case: ansible.windows ships vaults on another password as test
+    fixtures under the project-local collections_path, and get, update and
+    find-keys refused a key that the project's own vault holds once.
+    """
+
+    COLLECTION = Path(".ansible/collections/ansible_collections/ansible/windows")
+
+    def setUp(self) -> None:
+        super().setUp()
+        fixtures = self.directory / self.COLLECTION / "tests/integration/targets/win_copy/vault"
+        fixtures.mkdir(parents=True)
+        # Not decryptable here: the case that made get and update refuse.
+        self.foreign = fixtures / "vault-file"
+        self.foreign.write_bytes(_vault("a-different-password").encrypt(b"tail: stale\n"))
+        # Decryptable here: would make `tail` ambiguous if it were searched.
+        self.vendored = fixtures / "same-password.yml"
+        self.vendored.write_bytes(_vault().encrypt(b"tail: vendored\n"))
+        # A form pilfer does not handle: would add a warning to every command.
+        (fixtures / "vaulted_vars.yml").write_text(
+            "k: !vault |-\n  $ANSIBLE_VAULT;1.1;AES256\n  3030\n", encoding="utf-8"
+        )
+        # A .ansible below the root (ansible-lint run in a role) is skipped too.
+        nested = self.directory / "roles/web/.ansible"
+        nested.mkdir(parents=True)
+        (nested / "cache.yml").write_bytes(_vault("a-different-password").encrypt(b"x: 1\n"))
+        self.installed = {p: p.read_bytes() for p in self.directory.rglob("*") if p.is_file()}
+        self.installed = {p: b for p, b in self.installed.items() if ".ansible" in p.parts}
+
+    def _get(self, *args: str):
+        out, err = _Stdout(), io.StringIO()
+        with mock.patch.object(sys, "stdout", out), contextlib.redirect_stderr(err):
+            code = main(["get", "-p", str(self.password), *args])
+        return code, out.buffer.getvalue(), err.getvalue()
+
+    def _pilfer_lines(self, err: str) -> list[str]:
+        # Only pilfer's own lines: an import can add a library DeprecationWarning.
+        return [line for line in err.splitlines() if line.startswith("pilfer")]
+
+    def _assert_installed_untouched(self) -> None:
+        for path, before in self.installed.items():
+            self.assertEqual(path.read_bytes(), before, path)
+
+    def test_find_keys_does_not_search_it(self) -> None:
+        for extra in ((), ("--include-encrypted-vars",)):
+            with self.subTest(extra=extra):
+                code, out, err = self._find(*extra, "tail")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(out.splitlines(), ["secrets.yml: tail"])
+                self.assertEqual(self._pilfer_lines(err), [])
+
+    def test_get_reads_the_one_project_copy(self) -> None:
+        code, out, err = self._get("tail")
+        self.assertEqual((code, self._pilfer_lines(err)), (0, []))
+        self.assertEqual(out, b"done")
+        self._assert_installed_untouched()
+
+    def test_update_changes_the_one_project_copy(self) -> None:
+        code, out, err = self._main("update", "-p", str(self.password), "tail", "v")
+        self.assertEqual(code, 0, err)
+        self.assertIn("updated tail in secrets.yml", out)
+        self.assertEqual(self._plain()["tail"], "v")
+        self._assert_installed_untouched()
+
+    def test_a_named_file_inside_it_is_still_read(self) -> None:
+        code, out, err = self._get("--file", str(self.vendored.relative_to(self.directory)), "tail")
+        self.assertEqual((code, self._pilfer_lines(err)), (0, []))
+        self.assertEqual(out, b"vendored")
+
+    def test_the_skip_is_by_name_only(self) -> None:
+        # The same tree under any other name is the project's: still fail closed.
+        os.rename(self.directory / ".ansible", self.directory / "ansible")
+        code, out, err = self._get("tail")
+        self.assertEqual((code, out), (1, b""))
+        self.assertIn("is in 2 files", err)
+        self.assertIn("ansible/collections/ansible_collections/ansible/windows/", err)
+
+
 class _VaultLoader(yaml.SafeLoader):
     pass
 

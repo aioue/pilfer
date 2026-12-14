@@ -156,6 +156,7 @@ Pilfer reads every file in the tree to find vaults. A file that cannot be opened
 - `update` refuses when a file it could not read or decrypt might hold the key; pass `--file FILE`.
 - A whole-file vault whose name has a binary suffix (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed. `rekey` refuses while one is in the tree, and `find-keys` and `open` warn about it. Use `ansible-vault rekey`, or move it out of the tree.
 - Symlinks are not followed, so `rekey` does not see a vault reached only through a symlink to outside the tree.
+- Directories named `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.vault` and `.ansible` (installed collections and roles) are not read at all, so a vault there is neither found nor unreadable. See [Safety](safety.md#surprising-by-design-behaviours).
 
 ## Shell completion
 

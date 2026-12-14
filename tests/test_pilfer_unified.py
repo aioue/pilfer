@@ -2479,6 +2479,48 @@ class TestAllowRemovalsAndRekey(ProjectDirTest):
                 self.assertTrue(os.path.exists("vault_pass"))
                 self.assertFalse(os.path.exists("vault_pass_old"))
 
+    def test_open_and_rekey_skip_the_ansible_install_dir(self):
+        """Installed collections under .ansible/ are not the project's vaults."""
+        with open("secret.yml", "wb") as f:
+            f.write(self.vault.encrypt(b"secret_key: hunter2\n"))
+        fixtures = os.path.join(
+            ".ansible", "collections", "ansible_collections", "ansible", "windows", "tests"
+        )
+        os.makedirs(fixtures)
+        foreign = os.path.join(fixtures, "vault-file")
+        with open(foreign, "wb") as f:
+            f.write(make_vault("another_password").encrypt(b"fixture: 1\n"))
+        vendored = os.path.join(fixtures, "same-password.yml")
+        with open(vendored, "wb") as f:
+            f.write(self.vault.encrypt(b"fixture: 2\n"))
+        before = {path: Path(path).read_bytes() for path in (foreign, vendored)}
+
+        opened = self.run_pilfer("open", "-p", "vault_pass")
+        self.assertEqual(opened.returncode, 0, opened.stderr + opened.stdout)
+        self.assertNotIn(".ansible", opened.stderr + opened.stdout)
+        with open("secret.yml", "rb") as f:
+            self.assertEqual(f.read(), b"secret_key: hunter2\n")
+        closed = self.run_pilfer("close", "-p", "vault_pass")
+        self.assertEqual(closed.returncode, 0, closed.stderr + closed.stdout)
+
+        with open("vault_pass_new", "w") as f:
+            f.write("new_password")
+        rekeyed = self.run_pilfer(
+            "rekey",
+            "--old-vault-password-file",
+            "vault_pass",
+            "--new-vault-password-file",
+            "vault_pass_new",
+            "--yes",
+            "--rotate-password-file",
+        )
+        self.assertEqual(rekeyed.returncode, 0, rekeyed.stderr + rekeyed.stdout)
+        with open("secret.yml", "rb") as f:
+            self.assertEqual(make_vault("new_password").decrypt(f.read()), b"secret_key: hunter2\n")
+        for path, data in before.items():
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), data, path)
+
     def test_denylisted_extension_still_detects_orphan_markers(self):
         """Marker orphans renamed to denylisted extensions must still block open."""
         with open("group_vars.yml", "w") as f:
