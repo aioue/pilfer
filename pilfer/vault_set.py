@@ -79,6 +79,24 @@ CHECK_PLACEHOLDER = "pilfer-set-check-placeholder"
 # Printed by a dry run (set and update) that used CHECK_PLACEHOLDER, so the
 # "would update" line is not read as a check of a value nobody supplied.
 DRY_RUN_UNCHECKED = "The value was not checked: stdin was not read."
+
+
+def result_record(file: str, key: str, action: str, dry_run: bool, value_checked: bool) -> dict:
+    """What set --json and update --json print on success. Names only, never the value.
+
+    action is "added", "updated" or "unchanged", for a dry run too: dry_run true
+    says nothing was written. value_checked is false for a dry run that read no
+    value (the DRY_RUN_UNCHECKED case).
+    """
+    return {
+        "file": file,
+        "key": key,
+        "action": action,
+        "dry_run": dry_run,
+        "value_checked": value_checked,
+    }
+
+
 # Large enough for a certificate or key bundle; small enough that a mistaken
 # `< /dev/zero` or a pasted log is refused instead of read into memory.
 MAX_STDIN_VALUE_BYTES = 1024 * 1024
@@ -253,7 +271,11 @@ def _read_unopened(path: Path) -> bytes:
     if not path.is_file():
         raise PilferError(f"not a vault file: {path}")
     if os.path.exists(open_sidecar_path(str(path))):
-        raise PilferError(f"{path} is open in a pilfer session; run 'pilfer close' first")
+        raise PilferError(
+            f"{path} is open in a pilfer session; run 'pilfer close' first",
+            code="session_open",
+            files=[path],
+        )
     return read_capped(path, "vault file")
 
 

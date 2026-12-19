@@ -19,7 +19,14 @@ import ansible.constants as C
 from ansible.utils.path import unfrackpath
 
 from pilfer import __version__, completion, find_keys
-from pilfer.errors import PilferError, rel_dir, safe_multiline, safe_text
+from pilfer.errors import (
+    EXIT_STATUS,
+    PilferError,
+    error_code,
+    print_failure,
+    rel_dir,
+    safe_text,
+)
 from pilfer.open_close import open_vault_files, recrypt_vault_files
 from pilfer.publish import project_session_lock
 from pilfer.rekey import rekey_vault_files
@@ -40,6 +47,7 @@ from pilfer.vault_set import (
     CHECK_PLACEHOLDER,
     DRY_RUN_UNCHECKED,
     read_value,
+    result_record,
     set_keys,
     warn_value_on_argv,
 )
@@ -100,6 +108,16 @@ class _Parser(argparse.ArgumentParser):
         self._positionals.title = "Arguments"
         self.add_argument("-h", "--help", action="help", help="Show this help")
 
+    # Set by _build_argument_parser on every parser when the command line asks
+    # for --json, so a usage error prints as the JSON error line too.
+    json_errors = False
+
+    def error(self, message) -> NoReturn:
+        if self.json_errors:
+            print_failure(message, "usage", as_json=True, prefix="")
+            self.exit(2)
+        super().error(message)
+
     def format_help(self):
         formatter = self._get_formatter()
         formatter.add_text(self.description)
@@ -142,6 +160,10 @@ _OPEN_NOTES = """
 With --include-encrypted-vars, each inline !vault value becomes quoted plaintext
 followed by a '# pilfer:vault:N' marker. Leave the marker in place: close uses
 it to re-encrypt the value.
+
+Exit status: 0 done, 1 failed, 2 usage error, 3 no vault password, 4 a session
+is already open (here, or one elsewhere holds files under this directory),
+130 interrupted.
 """
 
 _CLOSE_EXAMPLES = """
@@ -156,6 +178,10 @@ Close re-encrypts whatever open decrypted, inline values included, so it needs
 no --include-encrypted-vars. Each edited value is encrypted with the vault id
 and password that decrypted it, as ansible-vault edit does, so close needs the
 same password sources as open.
+
+Exit status: 0 done, 1 failed (files that failed stay open; fix them and run
+close again), 2 usage error, 3 no vault password, 7 no session open in this
+directory, 130 interrupted.
 """
 
 _STATUS_EXAMPLES = """
@@ -179,6 +205,11 @@ session's directory. "open": true with empty "files" and "elsewhere" means
 nothing holds plaintext; 'pilfer close' clears the list.
 
 Exit status: 0 on success (open or not), 2 on an error.
+
+With --json a failure prints one line on stdout instead of the error message:
+{"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
+no_password, session_open, key_not_found, ambiguous_key, no_session,
+interrupted. It never holds a value.
 """
 
 _SET_EXAMPLES = """
@@ -226,7 +257,13 @@ command line is checked too (empty, NUL, a value YAML would not store back
 unchanged); without one it reads no stdin and checks only the file and key, and
 says so.
 
-Exit status: 0 done (or unchanged), 1 refused or failed, 2 usage error.
+Exit status: 0 done (or unchanged), 1 refused or failed, 2 usage error, 3 no
+vault password, 4 the file is open in a pilfer session.
+
+With --json a failure prints one line on stdout instead of the error message:
+{"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
+no_password, session_open, key_not_found, ambiguous_key, no_session,
+interrupted. It never holds a value.
 """
 
 _FIND_EXAMPLES = """
@@ -245,7 +282,12 @@ A pattern matches the whole key name. Several patterns match if any one does,
 and no pattern lists every key. Files that are open in a session are read from
 their plaintext and tagged (open).
 
-Exit status: 0 a key matched, 1 none matched, 2 an error.
+Exit status: 0 a key matched, 1 none matched, 2 an error (any kind).
+
+With --json a failure prints one line on stdout instead of the error message:
+{"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
+no_password, session_open, key_not_found, ambiguous_key, no_session,
+interrupted. It never holds a value.
 """
 
 _UPDATE_EXAMPLES = """
@@ -269,7 +311,15 @@ with an error instead of waiting, as set does. A value that is already stored
 prints "unchanged" and the file is not rewritten. --dry-run prints "would
 update" and writes nothing.
 
-Exit status: 0 done (or unchanged), 1 refused or failed, 2 usage error.
+Exit status: 0 done (or unchanged), 1 refused or failed, 2 usage error, 3 no
+vault password, 4 the file is open in a pilfer session, 5 key not found, 6 key
+in several files (pass --file). A key that is not found while some file could
+not be read exits 1, since that file may hold it.
+
+With --json a failure prints one line on stdout instead of the error message:
+{"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
+no_password, session_open, key_not_found, ambiguous_key, no_session,
+interrupted. It never holds a value.
 """
 
 _GET_EXAMPLES = """
@@ -296,7 +346,10 @@ Only a single value is printed: a string as its exact text, a number or boolean
 as YAML writes it (5432, 1.5, true). A mapping, a list, null and an empty string
 are refused.
 
-Exit status: 0 printed, 1 refused or failed, 2 usage error, 141 output closed.
+Exit status: 0 printed, 1 refused or failed, 2 usage error, 3 no vault password,
+4 the file is open in a pilfer session, 5 key not found, 6 key in several files
+(pass --file), 141 output closed. get has no --json: stdout carries the value,
+so its errors stay on stderr; 'pilfer find-keys --json KEY' lists the files.
 """
 
 _REKEY_EXAMPLES = """
@@ -322,6 +375,9 @@ values.
 
 The REKEY prompt needs a terminal; without one, pass --yes. A password prompt
 (--old-vault-id LABEL@prompt, --new-vault-id prompt) needs one too.
+
+Exit status: 0 done, 1 refused or failed, 2 usage error, 3 no vault password
+(old or new), 4 a session is open, 130 interrupted.
 """
 
 _COMPLETION_EXAMPLES = f"""
@@ -367,6 +423,18 @@ def _hides_unrecognized_set_value(message: str) -> bool:
     return any(token.startswith("-") and not token.startswith("--") for token in tokens)
 
 
+# The commands that take --json.
+_JSON_COMMANDS = frozenset({"status", "find-keys", "set", "update"})
+
+
+def _wants_json(argv: list[str]) -> bool:
+    """True when argv runs a command that takes --json and passes it (before any --)."""
+    if not argv or argv[0] not in _JSON_COMMANDS:
+        return False
+    options = argv[: argv.index("--")] if "--" in argv else argv
+    return "--json" in options
+
+
 def _refuse_attached_short_option(argv: list[str]) -> None:
     """Exit 2 when a set/update token looks like a short option with an attached argument.
 
@@ -385,10 +453,11 @@ def _refuse_attached_short_option(argv: list[str]) -> None:
             and len(token) > 2
             and not re.fullmatch(r"-\d+|-\d*\.\d+", token)
         ):
-            sys.stderr.write(
-                "pilfer: error: put -- before a value that starts with -; "
-                "write options as separate words (for example -p FILE)\n"
+            message = (
+                "put -- before a value that starts with -; "
+                "write options as separate words (for example -p FILE)"
             )
+            print_failure(message, "usage", as_json=_wants_json(argv), prefix="pilfer: error: ")
             raise SystemExit(2)
 
 
@@ -451,13 +520,24 @@ def _add_quiet_option(parser) -> None:
     )
 
 
+def _add_json_result_option(parser) -> None:
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="One JSON object: file, key, action, dry_run, value_checked",
+    )
+
+
 _DEFAULT_PASSWORD_HELP = (
     "Password file or script; repeatable (default: Ansible's config, then common paths)"
 )
 
 
-def _build_argument_parser():
-    """Build the pilfer CLI parser (commands: open, close, status, find-keys, get, set, update, rekey, completion, agent-guide)."""
+def _build_argument_parser(json_errors: bool = False):
+    """Build the pilfer CLI parser (commands: open, close, status, find-keys, get, set, update, rekey, completion, agent-guide).
+
+    json_errors makes every parser print a usage error as the --json error line.
+    """
     parser = _Parser(
         prog="pilfer",
         description="Decrypt Ansible vault files in a project, edit them, then re-encrypt.",
@@ -476,13 +556,15 @@ def _build_argument_parser():
         # top-level parser, so set needs no hook of its own.
         argv = getattr(parser, "_pilfer_argv", ())
         if ("set" in argv or "update" in argv) and _hides_unrecognized_set_value(message):
+            if parser.json_errors:
+                _Parser.error(parser, "put -- before a value that starts with -")
             parser.exit(2, f"{parser.prog}: error: put -- before a value that starts with -\n")
         # An unrecognized option on a subcommand is reported by the top-level
         # parser; show the subcommand's usage, which is the one that helps.
         sub = subparsers.choices.get(argv[0]) if argv else None
         if sub is not None and message.startswith("unrecognized arguments"):
             sub.error(message)
-        argparse.ArgumentParser.error(parser, message)
+        _Parser.error(parser, message)
 
     parser.error = _parser_error
     parser.add_argument(
@@ -495,8 +577,10 @@ def _build_argument_parser():
     # After add_subparsers: it builds each subcommand's prog from the parent's usage.
     parser.usage = "%(prog)s [--version] COMMAND [OPTIONS]"
 
+    parser.json_errors = json_errors
+
     def command(name, summary, description, usage, examples, notes):
-        return subparsers.add_parser(
+        sub = subparsers.add_parser(
             name,
             help=summary,
             description=description,
@@ -505,6 +589,8 @@ def _build_argument_parser():
             notes=notes,
             allow_abbrev=False,
         )
+        sub.json_errors = json_errors
+        return sub
 
     open_parser = command(
         "open",
@@ -631,6 +717,7 @@ def _build_argument_parser():
             "reading no stdin and writing nothing"
         ),
     )
+    _add_json_result_option(set_parser)
     _add_vault_options(set_parser, _DEFAULT_PASSWORD_HELP)
 
     update_parser = command(
@@ -668,6 +755,7 @@ def _build_argument_parser():
             "reading no stdin and writing nothing"
         ),
     )
+    _add_json_result_option(update_parser)
     _add_vault_options(update_parser, _DEFAULT_PASSWORD_HELP)
 
     get_parser = command(
@@ -849,10 +937,12 @@ def main(argv=None):
 
 
 def _main(argv=None):
-    parser = _build_argument_parser()
-    parser._pilfer_argv = list(argv) if argv is not None else sys.argv[1:]  # type: ignore[attr-defined]
-    _refuse_attached_short_option(parser._pilfer_argv)  # type: ignore[attr-defined]
+    argv_list = list(argv) if argv is not None else sys.argv[1:]
+    parser = _build_argument_parser(json_errors=_wants_json(argv_list))
+    parser._pilfer_argv = argv_list  # type: ignore[attr-defined]
+    _refuse_attached_short_option(argv_list)
     args = parser.parse_args(argv)
+    as_json = bool(getattr(args, "json", False))
 
     try:
         if args.action == "status":
@@ -915,8 +1005,13 @@ def _main(argv=None):
         # ctrl-c at a prompt, during a slow password script or part way through
         # a write. The finally blocks have already run; what open or close left
         # is kept for the next close, as after any other failure.
-        print(f"Interrupted.{_interrupted_hint(args.action)}", file=sys.stderr)
-        return 130
+        print_failure(
+            f"Interrupted.{_interrupted_hint(args.action)}",
+            "interrupted",
+            as_json=as_json,
+            prefix="",
+        )
+        return EXIT_STATUS["interrupted"]
     except BrokenPipeError:
         raise  # main() handles it; it is not an "Error:" for the user
     except Exception as exc:
@@ -926,9 +1021,14 @@ def _main(argv=None):
         # update) have always printed "Error:", so scripts that match it keep working.
         # find-keys and status are newer read-only commands that print "pilfer:" (see
         # _run_status) and use exit 2 for errors, which this path does not.
-        print(file=sys.stderr)
-        print(f"Error: {safe_multiline(str(exc))}", file=sys.stderr)
-        return 1
+        # The exit status comes from the failure code (EXIT_STATUS), so a script
+        # can tell a missing password from a missing or ambiguous key.
+        code = error_code(exc)
+        files = exc.files if isinstance(exc, PilferError) else ()
+        if not as_json:
+            print(file=sys.stderr)
+        print_failure(str(exc), code, files, as_json=as_json, prefix="Error: ")
+        return EXIT_STATUS[code]
     return 0
 
 
@@ -938,7 +1038,8 @@ def _run_status(args) -> int:
         report = _status_report()
     except Exception as exc:
         # find-keys' convention: 2 is an error, so a script can tell it from "no session".
-        print(f"pilfer: {safe_multiline(str(exc))}", file=sys.stderr)
+        files = exc.files if isinstance(exc, PilferError) else ()
+        print_failure(str(exc), error_code(exc), files, as_json=args.json, prefix="pilfer: ")
         return 2
     if args.json:
         print(json.dumps(report))
@@ -1087,7 +1188,9 @@ def _run_set(args) -> int:
     # Before the password loads: a mistyped path should not cost a prompt or a
     # script run, and should name the vault, not its x.yml.pilfer-lock sibling.
     if not os.path.isfile(args.file):
-        raise PilferError(f"Vault file does not exist or is not a regular file: {args.file}")
+        raise PilferError(
+            f"Vault file does not exist or is not a regular file: {args.file}", files=[args.file]
+        )
     # Loaded once: the check and the write both need it, and a password
     # script or prompt should run one time.
     vault = load_vault(sources_from_args(args))
@@ -1103,11 +1206,14 @@ def _run_set(args) -> int:
             check_only=True,
         )
         action = actions[args.key]
-        if action == "unchanged":  # only possible with a VALUE that is already stored
+        if args.json:
+            record = result_record(args.file, args.key, action, True, value is not None)
+            print(json.dumps(record))
+        elif action == "unchanged":  # only possible with a VALUE that is already stored
             print(f"unchanged {safe_text(args.key)} in {safe_text(args.file)}")
         else:
             print(f"would {_DRY_VERBS[action]} {safe_text(args.key)} in {safe_text(args.file)}")
-        if value is None:
+        if value is None and not args.json:
             print(DRY_RUN_UNCHECKED)
         warn_unused_sources(vault, safe_text(args.file))
         return 0
@@ -1116,7 +1222,10 @@ def _run_set(args) -> int:
         set_keys(args.file, {args.key: CHECK_PLACEHOLDER}, vault, check_only=True)
         value = read_value(args.key)
     actions = set_keys(args.file, {args.key: value}, vault)
-    print(f"{actions[args.key]} {safe_text(args.key)} in {safe_text(args.file)}")
+    if args.json:
+        print(json.dumps(result_record(args.file, args.key, actions[args.key], False, True)))
+    else:
+        print(f"{actions[args.key]} {safe_text(args.key)} in {safe_text(args.file)}")
     warn_unused_sources(vault, safe_text(args.file))
     return 0
 

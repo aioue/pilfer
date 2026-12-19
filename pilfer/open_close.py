@@ -249,7 +249,8 @@ def open_vault_files(
         raise PilferError(
             f"Session already open ({temp_vault_file_list_path} exists). "
             "Run 'pilfer close' first. Re-running open would destroy "
-            "encrypted backups and can leave secrets in plaintext."
+            "encrypted backups and can leave secrets in plaintext.",
+            code="session_open",
         )
 
     # Single walk: orphan detection + discovery (nested skips once).
@@ -739,7 +740,7 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
     """
     prepare_project()
     if not session_is_open():
-        raise PilferError(_no_session_here_message())
+        raise PilferError(_no_session_here_message(), code="no_session")
 
     entries = _drop_nothing_to_close(load_session())
     # An interrupted open can leave nothing to close: no password to load then.

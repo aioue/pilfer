@@ -193,15 +193,15 @@ class TestDryRun(FindKeysBase):
                 self.assertEqual(self._main("set", "--dry-run", *pw, target, key)[0], 1)
         self.assertEqual(self._main("open", *pw)[0], 0)
         code, _, err = self._main("set", "--dry-run", *pw, "secrets.yml", "tail")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 4)
         self.assertIn("open in a pilfer session", err)
         self.assertEqual(self._main("close", *pw)[0], 0)
         self.assertEqual(self.vault.read_bytes(), snapshot[0])
         self._encrypt("tail: other\n", "other.yml")
-        for key, text in (("nope.key", "not found"), ("tail", "--file")):
+        for key, text, status in (("nope.key", "not found", 5), ("tail", "--file", 6)):
             with self.subTest(key=key):
                 code, _, err = self._main("update", "--dry-run", *pw, key)
-                self.assertEqual(code, 1)
+                self.assertEqual(code, status)
                 self.assertIn(text, err)
         self.assertEqual(self.vault.read_bytes(), snapshot[0])
 
@@ -271,7 +271,7 @@ class TestNoTerminal(FindKeysBase):
             ):
                 with self.subTest(argv=argv):
                     code, _, err = self._main(*argv)
-                    self.assertEqual(code, 1)
+                    self.assertEqual(code, 3)
                     self.assertIn("-p FILE or --vault-id LABEL@FILE", err)
         self._assert_untouched()
 
@@ -390,7 +390,7 @@ class TestSessionsAcrossDirectories(FindKeysBase):
         self._open()
         with self._in("roles/web"):
             code, _, err = self._main("close", "-p", str(self.password))
-            self.assertEqual(code, 1)
+            self.assertEqual(code, 7)
             self.assertIn(
                 "No session in this directory; one is open in ../..: run 'pilfer close' there.",
                 err,
@@ -398,7 +398,7 @@ class TestSessionsAcrossDirectories(FindKeysBase):
         self.assertEqual(self._main("close", "-p", str(self.password))[0], 0)
         self._open("roles/web")
         code, _, err = self._main("close", "-p", str(self.password))
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 7)
         self.assertIn(
             "No session in this directory; one is open in roles/web: run 'pilfer close' there.",
             err,
@@ -407,13 +407,13 @@ class TestSessionsAcrossDirectories(FindKeysBase):
 
     def test_close_with_no_session_anywhere(self) -> None:
         code, _, err = self._main("close", "-p", str(self.password))
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 7)
         self.assertIn("No session open. Run 'pilfer open' first.", err)
 
     def test_open_from_a_parent_names_the_session_in_the_child(self) -> None:
         self._open("roles/web")
         code, _, err = self._main("open", "-p", str(self.password))
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 4)
         self.assertIn(
             "A session is open in roles/web and holds roles/web/vault.yml; "
             "run 'pilfer close' there first.",
@@ -428,13 +428,13 @@ class TestSessionsAcrossDirectories(FindKeysBase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out.strip(), "roles/web/vault.yml: child_key  (open)")
         code, out, err = self._main("update", "-p", str(self.password), "child_key", "new-value")
-        self.assertEqual((code, out), (1, ""))
+        self.assertEqual((code, out), (4, ""))
         self.assertIn("is open in a pilfer session; run 'pilfer close' first", err)
         code, _, err = self._main("get", "-p", str(self.password), "--show", "child_key")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 4)
         self.assertIn("is open in a pilfer session", err)
         self.assertEqual(
-            self._main("close", "-p", str(self.password))[0], 1
+            self._main("close", "-p", str(self.password))[0], 7
         )  # the session is below: nothing here to close
         with self._in("roles/web"):
             self.assertEqual(self._main("close", "-p", str(self.password))[0], 0)
@@ -443,7 +443,7 @@ class TestSessionsAcrossDirectories(FindKeysBase):
         self._open("roles/web")
         argv = ("-p", str(self.password), "--file", "roles/web/vault.yml", "child_key", "new")
         code, _, err = self._main("update", *argv)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 4)
         self.assertIn("is open in a pilfer session; run 'pilfer close' first", err)
 
 

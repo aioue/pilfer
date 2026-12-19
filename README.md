@@ -84,6 +84,8 @@ vault_password_file = ~/.ansible-vault/.vault-file
 
 Run `pilfer COMMAND --help` for options, examples and exit statuses. [docs/commands.md](https://github.com/aioue/pilfer/blob/master/docs/commands.md) covers output formats, JSON shapes and the reasoning behind the commands.
 
+Each command exits with a fixed status for its common failures (no password 3, session open 4, key not found 5, key in several files 6), and with `--json` a failure prints one JSON line with a `code`. See [Exit status and JSON errors](https://github.com/aioue/pilfer/blob/master/docs/commands.md#exit-status-and-json-errors).
+
 ## Inline values
 
 Whole-file vaults open by default. Inline `!vault` values are opt-in:

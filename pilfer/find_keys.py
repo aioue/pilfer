@@ -27,7 +27,14 @@ from dataclasses import dataclass
 
 from ansible.parsing.vault import AnsibleVaultFormatError
 
-from pilfer.errors import MAX_FAILURE_LINES, PilferError, capped, safe_multiline, safe_text
+from pilfer.errors import (
+    MAX_FAILURE_LINES,
+    PilferError,
+    capped,
+    print_failure,
+    safe_multiline,
+    safe_text,
+)
 from pilfer.inline import (
     OpenedFileError,
     compose,
@@ -66,6 +73,7 @@ from pilfer.vault_set import (
     read_inline_value,
     read_value,
     read_whole_file_value,
+    result_record,
     set_keys,
     shown_path,
     update_inline_value,
@@ -117,7 +125,7 @@ class _LazyVault:
                 text = str(exc)
                 if not text.startswith("vault password"):
                     text = f"vault password: {text}"
-                self._error = VaultLoadError(text)
+                self._error = VaultLoadError(text, code=exc.code)
                 raise self._error from None
         return self._vault
 
@@ -344,18 +352,27 @@ def _matcher(args):
 
 
 def run_find_keys(args) -> int:
-    """Exit 0 when a key matched, 1 when none did, 2 on an error."""
+    """Exit 0 when a key matched, 1 when none did, 2 on an error.
+
+    Every error stays exit 2, as before failure codes existed; --json adds the
+    code to the error line instead.
+    """
     try:
         matches = _matcher(args)
         require_terminal_if_prompting(sources_from_args(args))
         vault = _LazyVault(sources_from_args(args))
         hits, failures = collect_keys(vault, args.include_encrypted_vars)
     except PilferError as exc:
-        print(f"pilfer: {safe_multiline(str(exc))}", file=sys.stderr)
+        print_failure(str(exc), exc.code, exc.files, as_json=args.json, prefix="pilfer: ")
         return 2
     except Exception as exc:
         # Never str(exc): the rule for this command is that no error carries content.
-        print(f"pilfer: find-keys failed ({type(exc).__name__})", file=sys.stderr)
+        print_failure(
+            f"find-keys failed ({type(exc).__name__})",
+            "error",
+            as_json=args.json,
+            prefix="pilfer: ",
+        )
         return 2
     hits = [hit for hit in hits if matches(str(hit.path[-1]), render_key_path(hit.path))]
     hits.sort(key=lambda hit: (_shown(hit.file), render_key_path(hit.path)))
@@ -387,13 +404,20 @@ def run_find_keys(args) -> int:
                 )
                 print(f"{safe_text(_shown(hit.file))}: {safe_text(rendered)}{tags}")
     if failures:
+        # The matches above are real, but the list may be incomplete, and get
+        # and update refuse for the same reason. Say how to use a listed copy.
+        # Without matches the files were already named on stderr, so the text
+        # view adds nothing; --json still ends with the error line.
+        message = f"{len(failures)} file(s) could not be read, so matches in them are not listed"
         if hits:
-            # The matches above are real, but the list may be incomplete, and get
-            # and update refuse for the same reason. Say how to use a listed copy.
-            print(
-                f"pilfer: {len(failures)} file(s) could not be read, so matches in them "
-                "are not listed; to get or update a key listed above, pass --file FILE",
-                file=sys.stderr,
+            message += "; to get or update a key listed above, pass --file FILE"
+        if hits or args.json:
+            print_failure(
+                message,
+                "error",
+                [_shown(path) for path in failures],
+                as_json=args.json,
+                prefix="pilfer: ",
             )
         return 2
     if not hits:
@@ -420,21 +444,26 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
         if hit.open:
             raise PilferError(
                 f"{shown} is in {_shown(hit.file)}, which is open in a pilfer session; "
-                "run 'pilfer close' first"
+                "run 'pilfer close' first",
+                code="session_open",
+                files=[_shown(hit.file)],
             )
     targets = [hit for hit in matching if hit.kind == "file" or args.include_encrypted_vars]
     if not targets and args.file and failed:
         # The failure was reported above; "not found" would be untrue.
         raise PilferError(
             f"{args.file} could not be read (see above)"
-            + ("; nothing was changed" if updating else "")
+            + ("; nothing was changed" if updating else ""),
+            files=[_shown(name) for name in failed],
         )
     if not targets:
         if matching:
             raise PilferError(
                 f"{shown} exists only as an inline !vault value in "
                 f"{_shown(matching[0].file)}; "
-                f"pass --include-encrypted-vars to {verb} it"
+                f"pass --include-encrypted-vars to {verb} it",
+                code="key_not_found",
+                files=[_shown(matching[0].file)],
             )
         if failed:
             note = f"; it may be in one of {len(failed)} file(s) that could not be read"
@@ -446,14 +475,22 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
             note = ""
         else:
             note = "; to create it run: pilfer set FILE KEY"
-        raise PilferError(f"{shown} not found in any vault file{note}")
+        # Not found, but an unreadable file may hold it: that is not "missing", so
+        # a script that would create the key on key_not_found must not.
+        raise PilferError(
+            f"{shown} not found in any vault file{note}",
+            code="error" if failed else "key_not_found",
+            files=[_shown(name) for name in failed],
+        )
     # One entry per file: a key twice in one file is set_keys' duplicate refusal,
     # not "in 2 files".
     targets = list({hit.file: hit for hit in targets}.values())
     if len(targets) > 1:
         listing = _listing(_shown(hit.file) for hit in targets)
         raise PilferError(
-            f"{shown} is in {len(targets)} files; pass --file FILE to choose one:\n{listing}"
+            f"{shown} is in {len(targets)} files; pass --file FILE to choose one:\n{listing}",
+            code="ambiguous_key",
+            files=[_shown(hit.file) for hit in targets],
         )
     if failed and not args.file:
         # The key may be in a file we could not read too; updating only the
@@ -476,7 +513,8 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
             f"{shown} is in {safe_text(found)}, but may also be in {len(failed)} file(s) "
             f"that could not be read:\n{listing}\n"
             f"If {safe_text(found)} holds the copy you want, {verb} it with --file "
-            f"(and your other options):\n  {command}"
+            f"(and your other options):\n  {command}",
+            files=[found, *(_shown(name) for name in failed)],
         )
     return targets[0]
 
@@ -515,9 +553,22 @@ def run_update(args) -> int:
             write(CHECK_PLACEHOLDER, True)
             value = read_value(args.key)
         action = write(value, False)
-    print(f"{action} {safe_text(shown)} in {safe_text(_shown(target.file))}")
-    if args.dry_run and value is None:
-        print(DRY_RUN_UNCHECKED)
+    if args.json:
+        print(
+            json.dumps(
+                result_record(
+                    _shown(target.file),
+                    args.key,
+                    "updated" if action == "would update" else action,
+                    args.dry_run,
+                    value_checked=value is not None,
+                )
+            )
+        )
+    else:
+        print(f"{action} {safe_text(shown)} in {safe_text(_shown(target.file))}")
+        if args.dry_run and value is None:
+            print(DRY_RUN_UNCHECKED)
     warn_unused_sources(secrets, safe_text(_shown(target.file)))
     return 0
 
