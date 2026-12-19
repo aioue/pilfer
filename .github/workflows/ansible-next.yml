@@ -1,0 +1,65 @@
+name: Next ansible-core
+
+# pilfer calls ansible-core's own vault code (CLI.setup_vault_secrets, VaultLib,
+# the config manager), which core changes without notice, and pyproject.toml
+# sets no upper bound. The other workflows run only when this repository
+# changes, and Dependabot opens no pull request for a ">=" range, so a core
+# release that breaks pilfer would otherwise show up first on a user's machine.
+#
+# Separate from test.yml on purpose: a failure here is news about ansible-core,
+# and must not block pull requests (the "master checks" ruleset requires
+# test.yml's "Test matrix") or turn the README badges red.
+#
+# GitHub emails the person who last changed this schedule when a run fails, and
+# turns a schedule off after 60 days without activity in the repository.
+
+on:
+  schedule:
+    # Weekly. Core's betas and release candidates come out on Mondays.
+    - cron: "41 5 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ansible-core ${{ matrix.core }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The newest release, in case nothing has run test.yml since it came out.
+          - core: stable
+            pip-flags: ""
+          # The newest beta or release candidate: about six weeks' warning
+          # before a release. The same as stable when there is none.
+          - core: pre-release
+            pip-flags: "--pre"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # The newest Python the current core supports. Raise it with test.yml's.
+          python-version: "3.15"
+
+      - name: Install dependencies
+        env:
+          PIP_FLAGS: ${{ matrix.pip-flags }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[keyring]'
+          # After pilfer, so --pre does not reach keyring or shtab.
+          # shellcheck disable=SC2086  # PIP_FLAGS is empty or one flag
+          pip install --upgrade $PIP_FLAGS ansible-core
+          ansible --version
+
+      - name: Run tests
+        run: |
+          cd tests
+          python run_tests.py

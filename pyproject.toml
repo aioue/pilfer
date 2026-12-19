@@ -1,5 +1,7 @@
 [build-system]
-requires = ["setuptools>=45.0", "wheel"]
+# 77 is the first setuptools that reads the licence as an SPDX expression with
+# license-files (PEP 639), as [project] below writes it.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -26,6 +28,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: Security",
     "Topic :: System :: Systems Administration",
     "Topic :: Utilities",
@@ -98,4 +101,6 @@ replace-imports-with-any = ["ansible.constants"]
 [tool.setuptools.package-data]
 # agent_guide/ has no __init__.py, so find does not see it as a package; this
 # ships SKILL.md inside pilfer for `pilfer agent-guide`.
-pilfer = ["agent_guide/*.md"]
+# py.typed tells type checkers to read pilfer's own annotations, for scripts
+# that call pilfer.vault_set.set_keys.
+pilfer = ["agent_guide/*.md", "py.typed"]

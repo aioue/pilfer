@@ -21,7 +21,7 @@ from pilfer.inline import (
     splice,
 )
 from pilfer.open_close import require_round_trip
-from pilfer.publish import locked_by_path, publish_vault, write_atomic
+from pilfer.publish import flush_to_disk, locked_by_path, publish_vault, write_atomic
 from pilfer.scan import (
     assert_no_orphaned_open_state,
     describe_inline_other_names,
@@ -486,7 +486,8 @@ def _rotate_password_file(old_path: str, new_path: str) -> None:
             with os.fdopen(backup_fd, "wb") as handle:
                 handle.write(old_contents)
                 handle.flush()
-                os.fsync(handle.fileno())
+                # Once the replace below lands, this is the only copy of the old password.
+                flush_to_disk(handle.fileno())
             # Replace, never rename the live file away first: that left Ansible
             # with no password file if the process was cancelled in between.
             write_atomic(old_path, new_contents)

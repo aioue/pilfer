@@ -1,0 +1,50 @@
+#!/bin/sh
+# Refuse a commit that would put an opened Ansible vault into git.
+# It reads the staged content, not pilfer's session files, so it still works
+# when those are gone (after `git clean -fdx`, say).
+failed=0
+
+# A file that is a vault in HEAD and is staged as plaintext.
+# quotepath=off: git otherwise prints a non-ASCII name escaped, and the
+# `git show` below would not find it.
+staged_plaintext=$(
+  git -c core.quotepath=off diff --cached --name-only --diff-filter=M |
+    while IFS= read -r f; do
+      # :0: is the staged copy. A bare ":$f" misreads a name such as "1:x".
+      if git show "HEAD:$f" | head -c 14 | grep -q '^[$]ANSIBLE_VAULT' &&
+         ! git show ":0:$f" | head -c 14 | grep -q '^[$]ANSIBLE_VAULT'; then
+        printf '%s\n' "$f"
+      fi
+    done
+)
+if [ -n "$staged_plaintext" ]; then
+  printf '%s\n' "$staged_plaintext" | sed 's/$/ was a vault and is staged as plaintext/' >&2
+  failed=1
+fi
+
+# Inline values left open by `pilfer open --include-encrypted-vars`: a line
+# that ends with the marker. Looked for in the file names pilfer opens inline
+# values in: .yml, .yaml, .json and names with no extension (group_vars/all).
+# A README that quotes a marker line does not count.
+open_inline=$(
+  git -c core.quotepath=off grep --cached -I -l -E '# pilfer:vault:[0-9]+[[:space:]]*$' |
+    while IFS= read -r f; do
+      name=${f##*/}
+      # "(pattern)": macOS's /bin/sh (bash 3.2) reads a bare "pattern)" inside
+      # $( ) as the end of the substitution.
+      case "${name#.}" in
+        (*.[yY][mM][lL] | *.[yY][aA][mM][lL] | *.[jJ][sS][oO][nN]) printf '%s\n' "$f" ;;
+        (*.*) ;;
+        (*) printf '%s\n' "$f" ;;
+      esac
+    done
+)
+if [ -n "$open_inline" ]; then
+  printf '%s\n' "$open_inline" | sed 's/$/ still has # pilfer:vault: markers/' >&2
+  failed=1
+fi
+
+if [ "$failed" -ne 0 ]; then
+  echo "Run 'pilfer close', stage the files again, then commit." >&2
+  exit 1
+fi

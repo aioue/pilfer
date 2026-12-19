@@ -60,27 +60,74 @@ The editor patterns cover Vim and Emacs defaults. Check where your own editor wr
 
 ## Pre-commit hook
 
-Refuse a commit that turns a vault file into plaintext, or that carries inline-value markers:
+Refuse a commit that turns a vault file into plaintext, or that carries inline-value markers. The hook is [`hooks/pilfer-pre-commit`](../hooks/pilfer-pre-commit), a shell script that needs only git.
+
+With [pre-commit](https://pre-commit.com) or prek, add it to `.pre-commit-config.yaml`. Set `rev` to the newest pilfer release tag:
+
+```yaml
+repos:
+  - repo: https://github.com/aioue/pilfer
+    rev: v3.5.0
+    hooks:
+      - id: pilfer-open-vault
+```
+
+Without either, save the script as `.git/hooks/pre-commit` and make it executable (`chmod +x`):
 
 ```sh
 #!/bin/sh
-# .git/hooks/pre-commit (chmod +x)
-# Refuse a commit that turns a vault file into plaintext.
-git diff --cached --name-only --diff-filter=M | while IFS= read -r f; do
-  if git show "HEAD:$f" | head -c 14 | grep -q '^\$ANSIBLE_VAULT' &&
-     ! git show ":$f" | head -c 14 | grep -q '^\$ANSIBLE_VAULT'; then
-    echo "$f was a vault and is staged as plaintext; run pilfer close" >&2
-    exit 1
-  fi
-done || exit 1
-# Refuse inline values left open by --include-encrypted-vars.
-if git grep --cached -n '# pilfer:vault:' -- '*.yml' '*.yaml' >/dev/null 2>&1; then
-  echo "staged files still contain # pilfer:vault: markers; run pilfer close first" >&2
+# Refuse a commit that would put an opened Ansible vault into git.
+# It reads the staged content, not pilfer's session files, so it still works
+# when those are gone (after `git clean -fdx`, say).
+failed=0
+
+# A file that is a vault in HEAD and is staged as plaintext.
+# quotepath=off: git otherwise prints a non-ASCII name escaped, and the
+# `git show` below would not find it.
+staged_plaintext=$(
+  git -c core.quotepath=off diff --cached --name-only --diff-filter=M |
+    while IFS= read -r f; do
+      # :0: is the staged copy. A bare ":$f" misreads a name such as "1:x".
+      if git show "HEAD:$f" | head -c 14 | grep -q '^[$]ANSIBLE_VAULT' &&
+         ! git show ":0:$f" | head -c 14 | grep -q '^[$]ANSIBLE_VAULT'; then
+        printf '%s\n' "$f"
+      fi
+    done
+)
+if [ -n "$staged_plaintext" ]; then
+  printf '%s\n' "$staged_plaintext" | sed 's/$/ was a vault and is staged as plaintext/' >&2
+  failed=1
+fi
+
+# Inline values left open by `pilfer open --include-encrypted-vars`: a line
+# that ends with the marker. Looked for in the file names pilfer opens inline
+# values in: .yml, .yaml, .json and names with no extension (group_vars/all).
+# A README that quotes a marker line does not count.
+open_inline=$(
+  git -c core.quotepath=off grep --cached -I -l -E '# pilfer:vault:[0-9]+[[:space:]]*$' |
+    while IFS= read -r f; do
+      name=${f##*/}
+      # "(pattern)": macOS's /bin/sh (bash 3.2) reads a bare "pattern)" inside
+      # $( ) as the end of the substitution.
+      case "${name#.}" in
+        (*.[yY][mM][lL] | *.[yY][aA][mM][lL] | *.[jJ][sS][oO][nN]) printf '%s\n' "$f" ;;
+        (*.*) ;;
+        (*) printf '%s\n' "$f" ;;
+      esac
+    done
+)
+if [ -n "$open_inline" ]; then
+  printf '%s\n' "$open_inline" | sed 's/$/ still has # pilfer:vault: markers/' >&2
+  failed=1
+fi
+
+if [ "$failed" -ne 0 ]; then
+  echo "Run 'pilfer close', stage the files again, then commit." >&2
   exit 1
 fi
 ```
 
-The hook compares content, so it still works when the session files are gone. It does not catch a vault that was renamed while open, because git sees a delete and an add.
+The hook compares content, so it still works when the session files are gone. It looks for markers in the file names pilfer opens inline values in: `.yml`, `.yaml`, `.json` and names with no extension, such as `group_vars/all`. It does not catch a vault that was renamed while open, because git sees a delete and an add.
 
 ## Recovery
 
