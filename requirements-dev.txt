@@ -1,2 +1,4 @@
-# CI lint pin. Dependabot bumps this file. A ruff release that fails CI stays open.
+# CI lint and type-check pins. Dependabot bumps this file. A release that fails CI stays open.
 ruff==0.17.7
+# Settings in pyproject.toml [tool.ty].
+ty==1.5.0

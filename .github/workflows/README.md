@@ -10,6 +10,7 @@ Fast, essential testing on every push and pull request.
 
 - Python 3.12 on Ubuntu
 - Ruff lint (`requirements-dev.txt` pin)
+- ty type check (`requirements-dev.txt` pin, settings in `pyproject.toml`)
 - Unified test suite
 - Standalone `pilfer.py --version` check
 - On pull requests, a separate `Agent guide reminder` job warns (never fails) when `pilfer/*.py` changed and `pilfer/agent_guide/SKILL.md` did not; see [`AGENTS.md`](../../AGENTS.md)
@@ -150,6 +151,9 @@ cd tests && python run_tests.py
 # Lint (same pin as ci.yml / test.yml)
 pip install -r requirements-dev.txt
 ruff check pilfer/ pilfer.py tests/
+
+# Type check (same pin as ci.yml); needs pilfer's dependencies installed, as above
+ty check --python "$(command -v python)"
 
 # Security scanning
 pip install "bandit[toml,sarif]"

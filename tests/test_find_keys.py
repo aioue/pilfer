@@ -76,17 +76,26 @@ class FindKeysBase(VaultSetBase):
     def _plain(self, path: Path | None = None) -> dict:
         return yaml.safe_load(_vault().decrypt((path or self.vault).read_bytes()))
 
+    def _non_yaml_vaults(self) -> None:
+        (self.directory / "files").mkdir()
+        conf = "[main]\nname = x\npassword = {{ vault_pw }}\n"
+        (self.directory / "files" / "app.conf").write_bytes(_vault().encrypt(conf.encode()))
+        (self.directory / "files" / "blob.dat").write_bytes(
+            _vault().encrypt(b"\xff\xfe\x00\x80" * 20)
+        )
+
 
 class TestKeyPaths(unittest.TestCase):
     def test_parse_and_render_round_trip(self) -> None:
-        for text, path in (
+        cases: tuple[tuple[str, list[str | int]], ...] = (
             ("a", ["a"]),
             ("aws.prod.secret_key", ["aws", "prod", "secret_key"]),
             ("users[0].password", ["users", 0, "password"]),
             ("aws['key.with.dots']", ["aws", "key.with.dots"]),
             ("['']", [""]),  # what render_key_path prints for an empty key
             ('aws["it\'s"]', ["aws", "it's"]),
-        ):
+        )
+        for text, path in cases:
             with self.subTest(text=text):
                 self.assertEqual(parse_key_path(text), path)
                 self.assertEqual(parse_key_path(render_key_path(path)), path)
@@ -271,14 +280,6 @@ class TestFindKeysHardening(FindKeysBase):
         code, out, err = self._find("--include-encrypted-vars", "token")
         self.assertEqual(code, 0, err)
         self.assertIn("token", out)
-
-    def _non_yaml_vaults(self) -> None:
-        (self.directory / "files").mkdir()
-        conf = "[main]\nname = x\npassword = {{ vault_pw }}\n"
-        (self.directory / "files" / "app.conf").write_bytes(_vault().encrypt(conf.encode()))
-        (self.directory / "files" / "blob.dat").write_bytes(
-            _vault().encrypt(b"\xff\xfe\x00\x80" * 20)
-        )
 
     def test_a_vaulted_non_yaml_file_holds_no_keys_and_is_no_failure(self) -> None:
         self._non_yaml_vaults()
@@ -887,7 +888,7 @@ class TestUpdateHardening(FindKeysBase):
         self.addCleanup(setattr, sys, "stdin", original)
 
     def test_update_is_not_blocked_by_a_vaulted_non_yaml_file(self) -> None:
-        TestFindKeysHardening._non_yaml_vaults(self)
+        self._non_yaml_vaults()
         self._stdin(b"changed\n")
         code, _, err = self._main("update", "-p", str(self.password), "tail")
         self.assertEqual(code, 0, err)

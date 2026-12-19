@@ -41,6 +41,11 @@ jobs:
       - name: Ruff
         run: ruff check pilfer/ pilfer.py tests/
 
+      # After the install: ty reads ansible-core's and keyring's types from this
+      # Python's packages. There is no virtualenv here for it to find by itself.
+      - name: ty
+        run: ty check --python "$(command -v python)"
+
       - name: Run tests
         run: |
           cd tests
