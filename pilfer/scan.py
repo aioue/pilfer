@@ -5,6 +5,7 @@
 import os
 import re
 import stat
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -401,8 +402,14 @@ def _remove_stale_temps(root: str | None = None) -> int:
             try:
                 os.unlink(path)
                 removed += 1
-            except OSError:
-                pass
+            except OSError as exc:
+                # It may hold plaintext from a killed open. The orphan check
+                # still refuses open over its markers; say why it is there.
+                print(
+                    f"Warning: could not remove leftover temp file "
+                    f"{safe_text(rel_path(path))}: {exc.strerror}",
+                    file=sys.stderr,
+                )
     if removed:
         print(f"ℹ️  Removed {removed} leftover temp file(s) from an interrupted pilfer run.")
     return removed
