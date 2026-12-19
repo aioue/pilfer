@@ -18,16 +18,20 @@ concurrency:
 
 jobs:
   test:
-    name: Test on Python ${{ matrix.python-version }}, ansible-core ${{ matrix.ansible-core || 'latest' }}, keyring ${{ matrix.keyring || 'latest' }}
-    runs-on: ubuntu-latest
+    name: Test on ${{ matrix.os || 'ubuntu-latest' }}, Python ${{ matrix.python-version }}, ansible-core ${{ matrix.ansible-core || 'latest' }}, keyring ${{ matrix.keyring || 'latest' }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     strategy:
       fail-fast: false  # Continue testing other versions if one fails
       matrix:
         # The 3.12 row installs exactly the floors pyproject.toml promises
         # (core 2.21 needs Python 3.12): ansible-core 2.21.0, keyring 25.0.0 and
         # shtab 1.7.0.
-        # The other rows take the current core and the newest keyring, and the
-        # newest Python gets whatever core pip picks.
+        # The other rows take the newest keyring; 3.14 and 3.15 get whatever
+        # core pip picks.
+        # The macOS row: pilfer refuses symlinks and macOS puts its temp
+        # directory behind one (/var -> /private/var); its /bin/sh is bash 3.2,
+        # which runs the pre-commit hook; and the write path asks the drive to
+        # flush with F_FULLFSYNC there. Linux rows exercise none of these.
         include:
           - python-version: "3.12"
             ansible-core: "==2.21.0"
@@ -37,6 +41,13 @@ jobs:
             ansible-core: "==2.22.*"
             keyring: ""
           - python-version: "3.14"
+            ansible-core: ""
+            keyring: ""
+          - python-version: "3.15"
+            ansible-core: ""
+            keyring: ""
+          - python-version: "3.15"
+            os: macos-latest
             ansible-core: ""
             keyring: ""
     
@@ -50,6 +61,8 @@ jobs:
         python-version: ${{ matrix.python-version }}
         
     - name: Cache pip dependencies
+      # ~/.cache/pip is pip's cache on Linux only.
+      if: runner.os == 'Linux'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/pip
