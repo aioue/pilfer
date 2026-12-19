@@ -19,7 +19,8 @@ Fast, essential testing on every push and pull request.
 
 Thorough validation for larger changes and pre-release checks.
 
-- Matrix of three rows: Python 3.12 with the floors `pyproject.toml` promises (ansible-core 2.21.0, keyring 25.0.0), 3.13 with ansible-core 2.22, 3.14 with the newest core
+- Matrix of five rows: Python 3.12 with the floors `pyproject.toml` promises (ansible-core 2.21.0, keyring 25.0.0), 3.13 with ansible-core 2.22, 3.14 and 3.15 with the newest core, and 3.15 on macOS
+- The macOS row covers what Linux cannot: the temp directory behind a symlink, `/bin/sh` as bash 3.2 for the pre-commit hook, and the `F_FULLFSYNC` write path
 - Ruff lint (`requirements-dev.txt` pin)
 - Bandit (`-ll`, fails on medium+; SARIF uploaded to Security)
 - Coverage reports uploaded as artifacts
@@ -36,6 +37,14 @@ Settings > Code security; GitHub refuses advanced-setup results while it is on.
 - Config: [`.github/codeql/codeql-config.yml`](../codeql/codeql-config.yml) (`paths-ignore: tests`)
 - Complements Bandit (Python-specific rules) in `test.yml`
 
+### `ansible-next.yml` - Next ansible-core
+
+Runs the tests every week against the newest ansible-core release and the newest beta or release candidate. pilfer calls core's own vault code and sets no upper bound, and nothing else runs unless this repository changes.
+
+- Not a required check and not behind a README badge: a failure is news about ansible-core, and must not block pull requests
+- GitHub emails the person who last changed the schedule when a run fails
+- GitHub turns a schedule off after 60 days without activity in the repository; turn it back on in the Actions tab
+
 ### `bot-pr-merge.yml` - Dependabot merges
 
 Calls the shared [bot-pr-merge](https://github.com/aioue/.github) workflow after CI finishes on a pull request. It merges a Dependabot PR once every check on its head commit has passed. Major updates, and updates with no stated update type, stay for review. After a merge it starts `ci.yml`, `test.yml` and a `release.yml` dry run on master, because GITHUB_TOKEN merges raise no push event.
@@ -46,9 +55,9 @@ Runs on version tags (`v*`) and can be dry-run with `workflow_dispatch`.
 
 1. Validates `pyproject.toml`, `pilfer/__init__.py`, and `pilfer.py` versions match the tag
 2. Runs the test suite
-3. Builds sdist and wheel (`python -m build`, `twine check`)
+3. Builds sdist and wheel (`python -m build`, `twine check`, both pinned in `requirements-dev.txt`)
 4. Creates a GitHub release with distribution artifacts
-5. Publishes to PyPI using trusted publishing (OIDC)
+5. Publishes to PyPI using trusted publishing (OIDC), from the `pypi` environment
 
 Tag pushes publish. Manual `workflow_dispatch` validates and builds only.
 
@@ -68,6 +77,7 @@ Tag pushes publish. Manual `workflow_dispatch` validates and builds only.
 |----------|---------|------|--------|
 | `ci.yml` | main, master | - | yes |
 | `test.yml` | main, master | - | yes |
+| `ansible-next.yml` | - (weekly) | - | yes |
 | `bot-pr-merge.yml` | after CI on a PR | - | - |
 | `codeql.yml` | main, master (+ weekly) | - | - |
 | `release.yml` | - | `v*` | yes (dry-run) |
@@ -100,23 +110,23 @@ Configure on [pypi.org](https://pypi.org/manage/project/pilfer/settings/publishi
 | Owner | `aioue` |
 | Repository | `pilfer` |
 | Workflow name | `release.yml` |
-| Environment name | *(leave blank)* |
+| Environment name | `pypi` |
 
-The `pypi-publish` job omits a GitHub environment so OIDC claims match PyPI.
-A follow-up `record-pypi-deployment` job uses the `pypi` environment only to
-record a successful deployment on GitHub after publish completes.
+The `pypi-publish` job runs in the `pypi` GitHub environment. PyPI accepts a job in an environment when its publisher leaves the environment blank, and refuses a job outside the named environment once the publisher names one. So name it on PyPI only after `release.yml` with the environment is on `master`.
 
-Trusted publishing uses OIDC (`id-token: write`) - no long-lived PyPI API token in secrets.
+The environment is also where a publish is gated, under Settings > Environments > `pypi`:
 
-### Local publish (fallback)
+- Deployment branches and tags: tags matching `v*` only
+- Required reviewers, if a publish should wait for a click
 
-`build_and_publish.sh` remains for manual TestPyPI or PyPI uploads when needed.
+Trusted publishing uses OIDC (`id-token: write`) - no long-lived PyPI API token in secrets. There is no token-based upload path: a release is published only by this workflow, which is also what attaches the attestations.
 
 ## Best Practices
 
 ### Security
 
 - Minimal `permissions` on each workflow
+- Every action pinned to a commit, with its version in a comment that Dependabot reads and updates. A tag can be moved to new code at once; a pin changes only through a Dependabot pull request, after the cooldown. The exception is `aioue/.github`, this account's own workflow (see `bot-pr-merge.yml`)
 - PyPI trusted publishing instead of stored API tokens
 - Dependabot alerts, security updates, and grouped security PRs
 - CodeQL code scanning (`codeql.yml`; GitHub's default setup stays off)
@@ -159,19 +169,9 @@ ty check --python "$(command -v python)"
 pip install "bandit[toml,sarif]"
 bandit -r pilfer/ pilfer.py -c pyproject.toml -ll
 
-# Release dry-run (build only)
-python -m pip install build twine
+# Release dry-run (build only); requirements-dev.txt pins build and twine
 python -m build
 python -m twine check dist/*
 ```
 
 Use [conventional commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`) so release notes stay readable. `./scripts/release-notes.sh` puts the README's `## What's new in X.Y` section above the commit list for any version, and for a new major version appends the `## Upgrading to X.0` section, so write the notes there. It prints nothing extra for a missing section. Run it before tagging.
-
-Manual publish when trusted publishing is unavailable:
-
-```bash
-pip install build twine
-chmod +x build_and_publish.sh
-./build_and_publish.sh test   # TestPyPI
-./build_and_publish.sh prod   # production PyPI
-```

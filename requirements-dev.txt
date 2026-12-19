@@ -2,3 +2,7 @@
 ruff==0.17.7
 # Settings in pyproject.toml [tool.ty].
 ty==1.5.0
+# The release build (release.yml): pinned so a publish does not run whatever
+# these tools' newest releases are that day.
+build==1.6.1
+twine==7.0.0
