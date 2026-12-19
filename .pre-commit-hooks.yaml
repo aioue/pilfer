@@ -1,0 +1,11 @@
+# For the pre-commit framework (https://pre-commit.com) and prek. See docs/safety.md.
+- id: pilfer-open-vault
+  name: pilfer (no opened vault in the commit)
+  description: Refuse a commit that turns an Ansible vault file into plaintext or carries pilfer's inline-value markers.
+  entry: hooks/pilfer-pre-commit
+  # A shell script that needs only git. `language: python` would install pilfer
+  # and ansible-core into the hook's own environment for nothing.
+  language: script
+  # The script reads the staged content itself, whatever files changed.
+  always_run: true
+  pass_filenames: false

@@ -157,7 +157,7 @@ These patterns cover Vim and Emacs defaults. Check where your own editor writes 
 
 ### Pre-commit hook
 
-A hook that compares content refuses a commit that turns a vault file into plaintext, and one that carries `# pilfer:vault:` markers. See [docs/safety.md](https://github.com/aioue/pilfer/blob/master/docs/safety.md#pre-commit-hook) for the script.
+A hook that compares content refuses a commit that turns a vault file into plaintext, and one that carries `# pilfer:vault:` markers. See [docs/safety.md](https://github.com/aioue/pilfer/blob/master/docs/safety.md#pre-commit-hook) for the script and the pre-commit configuration.
 
 ### Recovery
 
