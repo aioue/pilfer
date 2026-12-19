@@ -48,7 +48,10 @@ def vault_settings() -> tuple[str | None, str | None]:
     C.config.initialize_plugin_configuration_definitions(*_OPTIONS_OWNER, _VAULT_OPTIONS)
     options = C.config.get_plugin_options(*_OPTIONS_OWNER)
     # str(): a plain string, not Ansible's tagged str subclass.
-    return tuple(str(options[name]) if options[name] else None for name in ("keyname", "username"))
+    keyname, username = (
+        str(options[name]) if options[name] else None for name in ("keyname", "username")
+    )
+    return keyname, username
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

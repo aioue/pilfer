@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import textwrap
+from typing import NoReturn
 
 import ansible.constants as C
 from ansible.utils.path import unfrackpath
@@ -68,8 +69,8 @@ class _HelpFormatter(argparse.RawDescriptionHelpFormatter):
     def _format_action(self, action):
         if isinstance(action, argparse._SubParsersAction):
             # List the commands without argparse's "COMMAND" header line.
-            parts = [super()._format_action(sub) for sub in action._get_subactions()]
-            return "".join(parts)
+            format_sub = super()._format_action
+            return "".join(format_sub(sub) for sub in action._get_subactions())
         return super()._format_action(action)
 
     def _format_action_invocation(self, action):
@@ -467,7 +468,7 @@ def _build_argument_parser():
         allow_abbrev=False,
     )
 
-    def _parser_error(message: str) -> None:
+    def _parser_error(message: str) -> NoReturn:
         # set takes an optional positional. A token that starts with "-" is
         # reported by argparse as an unrecognized argument, and the message
         # quotes it. That is the secret, on stderr, which is what people paste
@@ -483,7 +484,7 @@ def _build_argument_parser():
             sub.error(message)
         argparse.ArgumentParser.error(parser, message)
 
-    parser.error = _parser_error  # type: ignore[method-assign]
+    parser.error = _parser_error
     parser.add_argument(
         "--version", action="version", version=f"pilfer {__version__}", help="Show the version"
     )

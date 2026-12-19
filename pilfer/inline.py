@@ -569,7 +569,7 @@ def read_marked_values(content: bytes) -> list[MarkedValue]:
         key, value = owner
         start = line_starts[line_of(key.start_mark.index)]
         if value.style in ("|", ">"):
-            end = _block_end(text, value, line_end)
+            end = _block_end(text, value.start_mark.index, value.end_mark.index, line_end)
         else:
             end = line_end(match.start())
         resolved = value.tag.removeprefix(_YAML_CORE_TAG)
@@ -590,8 +590,8 @@ def read_marked_values(content: bytes) -> list[MarkedValue]:
 _BLOCK_HEADER_RE = re.compile(r"[|>](?P<indicators>[1-9+-]{0,2})")
 
 
-def _block_end(text: str, value: yaml.ScalarNode, line_end) -> int:
-    """Where a `|` or `>` block's own text ends.
+def _block_end(text: str, start: int, end: int, line_end) -> int:
+    """Where a `|` or `>` block's own text ends; start and end are its node's marks.
 
     PyYAML's end mark runs past every trailing blank line. With keep chomping
     (`|+`) those lines are the value's final newlines. Otherwise a trailing line
@@ -599,11 +599,11 @@ def _block_end(text: str, value: yaml.ScalarNode, line_end) -> int:
     content: str.rstrip() treated those as padding and left a tab-only line
     behind the new !vault, which made the closed file invalid YAML.
     """
-    header = _BLOCK_HEADER_RE.search(text, value.start_mark.index)
+    header = _BLOCK_HEADER_RE.search(text, start)
     if header and "+" in header.group("indicators"):
-        return value.end_mark.index
-    span_text = text[value.start_mark.index : value.end_mark.index]
-    last = value.start_mark.index + len(span_text.rstrip(" \r\n"))
+        return end
+    span_text = text[start:end]
+    last = start + len(span_text.rstrip(" \r\n"))
     return line_end(last - 1)
 
 

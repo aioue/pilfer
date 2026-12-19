@@ -41,6 +41,8 @@ from pathlib import Path
 
 import yaml
 from ansible.parsing.vault import VaultLib
+from yaml.parser import ParserError
+from yaml.scanner import ScannerError
 
 from pilfer.errors import PilferError
 from pilfer.inline import (
@@ -491,10 +493,7 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         # Editing needs exact marks, so a tab Ansible tolerates still refuses here.
         # Only a scan/parse failure gets this message: an unknown tag, a nested
         # !vault, a bad date or several documents fail for other reasons.
-        if (
-            isinstance(exc, yaml.scanner.ScannerError | yaml.parser.ParserError)
-            and compose_as_ansible(text) is not None
-        ):
+        if isinstance(exc, ScannerError | ParserError) and compose_as_ansible(text) is not None:
             raise PilferError(
                 "pilfer's YAML parser rejects this vault plaintext, though Ansible reads it "
                 "(often a tab where YAML wants a space); replace the tab with spaces "
@@ -507,6 +506,9 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         raise PilferError("vault plaintext is not a YAML mapping")
 
     depth, container, node, loaded_path = _locate(root, path)
+    # The names a create adds below the deepest mapping that exists. A list index
+    # among them refuses below, as a list cannot be created.
+    new_names = [segment for segment in path[depth:] if isinstance(segment, str)]
     # A shared node (an anchor used by an alias or a << merge elsewhere) cannot be
     # edited in place, and a key a << merge supplies is not in the mapping's own pairs.
     if _shared_on_path(root, path[: depth + 1] if node is None else path) or (
@@ -516,13 +518,13 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
     if node is None:
         if not create:
             raise PilferError(f"{shown} does not exist")
-        if any(isinstance(segment, int) for segment in path[depth:]):
+        if len(new_names) != len(path) - depth:
             raise PilferError(
                 f"refusing to create {shown}: a list cannot be created here; "
                 "edit it in a pilfer open session"
             )
         if not depth:
-            _check_new_top_name(path[0])
+            _check_new_top_name(new_names[0])
         if depth and container.flow_style:
             raise PilferError(
                 f"refusing to add to {shown_path(path[:depth])}: it is a flow mapping; "
@@ -584,7 +586,7 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         else:
             indent = 0
             position = len(text)
-        names = path[depth:]
+        names = new_names
         lines = [" " * (indent + 2 * i) + f"{_yaml_key(name)}:" for i, name in enumerate(names)]
         lines[-1] += f" {rendered}"
         # Match the file's line endings, so a CRLF vault does not end up mixed.

@@ -81,6 +81,20 @@ exclude_dirs = ["tests", ".venv", "build", "dist"]
 # Intentional best-effort cleanup paths (same policy as ruff SIM105 ignore).
 skips = ["B110"]
 
+# Type checker, run in CI (ci.yml) as `ty check`; the version is pinned in requirements-dev.txt.
+[tool.ty.environment]
+# The oldest Python pilfer supports, so a newer standard-library API fails here.
+python-version = "3.12"
+# The tests run from tests/ and import each other and their helpers
+# (_ansible_isolation, _file_keyring) as top-level modules.
+extra-paths = ["tests"]
+
+[tool.ty.analysis]
+# ansible.constants creates its settings (DEFAULT_VAULT_IDENTITY and the rest)
+# at import, from Ansible's config definitions, so a type checker sees none of
+# them. Treat the module as untyped rather than ignore each use.
+replace-imports-with-any = ["ansible.constants"]
+
 [tool.setuptools.package-data]
 # agent_guide/ has no __init__.py, so find does not see it as a package; this
 # ships SKILL.md inside pilfer for `pilfer agent-guide`.

@@ -17,6 +17,7 @@ secret takes the first one loaded, which is wrong once there are several.
 
 import os
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import ansible.constants as C
@@ -344,7 +345,9 @@ def _require_writable_label(label: str | None) -> None:
         )
 
 
-def load_new_secret(sources, old_secrets: Secrets = ()) -> tuple[str, VaultSecret]:
+def load_new_secret(
+    sources, old_secrets: Sequence[tuple[str, VaultSecret]] = ()
+) -> tuple[str, VaultSecret]:
     """The one secret rekey encrypts with, from exactly one --new-* source.
 
     Not setup_vault_secrets. It appends ansible.cfg's vault_password_file,
@@ -380,7 +383,9 @@ def load_new_secret(sources, old_secrets: Secrets = ()) -> tuple[str, VaultSecre
             )
         else:
             loader = DataLoader()
-            loader.set_vault_secrets(list(old_secrets))
+            # ansible-core annotates this list as PromptVaultSecret only, though
+            # it takes any VaultSecret (its own setup_vault_secrets passes file secrets).
+            loader.set_vault_secrets(list(old_secrets))  # ty: ignore[invalid-argument-type]
             # The raw label, as ansible-vault passes it: a -client script gets
             # --vault-id only when there is one.
             secret = get_file_vault_secret(filename=source, vault_id=label, loader=loader)

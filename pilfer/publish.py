@@ -20,7 +20,7 @@ import os
 import stat
 import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -192,7 +192,7 @@ def _names_inode(lock_path: Path, fd: int) -> bool:
 
 
 @contextmanager
-def vault_file_lock(path: str | os.PathLike) -> Iterator[None]:
+def vault_file_lock(path: str | os.PathLike) -> Generator[None, None, None]:
     """Block other pilfer publishes of this path until the with-block ends.
 
     flock is on a sibling, held from the first read through os.replace. The
@@ -269,7 +269,7 @@ def locked_by_path(func: Callable) -> Callable:
 
 
 @contextmanager
-def project_session_lock() -> Iterator[None]:
+def project_session_lock() -> Generator[None, None, None]:
     """One open, close, or rekey at a time in this directory.
 
     The per-file lock does not cover vaultedFileList.json or .vault. Without

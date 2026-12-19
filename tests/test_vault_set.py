@@ -13,12 +13,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import IO
 from unittest import mock
 
 # Before anything imports ansible: see the module.
 import _ansible_isolation  # noqa: F401
 import yaml
 from ansible.parsing.yaml.loader import AnsibleLoader
+from yaml.constructor import ConstructorError
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -730,7 +732,7 @@ class TestVaultSetUnsafe(VaultSetBase):
 
     def test_safe_load_is_not_patched(self) -> None:
         # The !unsafe constructor lives on pilfer's own loader only.
-        with self.assertRaises(yaml.constructor.ConstructorError):
+        with self.assertRaises(ConstructorError):
             yaml.safe_load("a: !unsafe x\n")
 
     def test_open_leaves_a_file_changed_during_decrypt(self) -> None:
@@ -1285,6 +1287,12 @@ _HOLDER = (
 _DEADLINE = 30
 
 
+def _pipe(stream: IO[bytes] | None) -> IO[bytes]:
+    """A Popen stream opened with PIPE, which is never None."""
+    assert stream is not None
+    return stream
+
+
 class TestLockFileRemoval(VaultSetBase):
     """vault_file_lock removes its sibling, and removing it keeps mutual exclusion."""
 
@@ -1308,7 +1316,7 @@ class TestLockFileRemoval(VaultSetBase):
         )
         self.addCleanup(self._reap, proc)
         if not hold:
-            proc.stdin.close()
+            _pipe(proc.stdin).close()
         return proc
 
     def _holder(self, path: Path) -> subprocess.Popen:
@@ -1328,14 +1336,14 @@ class TestLockFileRemoval(VaultSetBase):
 
     def _expect_h(self, proc: subprocess.Popen) -> None:
         """Read the child's "H" within the deadline."""
-        ready, _, _ = select.select([proc.stdout], [], [], _DEADLINE)
+        ready, _, _ = select.select([_pipe(proc.stdout)], [], [], _DEADLINE)
         self.assertTrue(ready, "child never reported holding the lock")
-        self.assertEqual(os.read(proc.stdout.fileno(), 1), b"H")
+        self.assertEqual(os.read(_pipe(proc.stdout).fileno(), 1), b"H")
 
     def _release(self, proc: subprocess.Popen) -> None:
-        if not proc.stdin.closed:
-            proc.stdin.close()
-        self.assertEqual(proc.wait(timeout=_DEADLINE), 0, proc.stderr.read())
+        if not _pipe(proc.stdin).closed:
+            _pipe(proc.stdin).close()
+        self.assertEqual(proc.wait(timeout=_DEADLINE), 0, _pipe(proc.stderr).read())
 
     def _assert_blocked_in_flock(self, proc: subprocess.Popen) -> None:
         """A child with its stdin closed that is still running is waiting on flock."""
@@ -1425,9 +1433,9 @@ class TestLockFileRemoval(VaultSetBase):
         seen = b""
         end = time.monotonic() + _DEADLINE
         while text not in seen and time.monotonic() < end:
-            ready, _, _ = select.select([proc.stderr], [], [], 0.2)
+            ready, _, _ = select.select([_pipe(proc.stderr)], [], [], 0.2)
             if ready:
-                chunk = os.read(proc.stderr.fileno(), 4096)
+                chunk = os.read(_pipe(proc.stderr).fileno(), 4096)
                 if not chunk:
                     break
                 seen += chunk
