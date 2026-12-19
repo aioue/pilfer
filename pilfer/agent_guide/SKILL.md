@@ -35,7 +35,7 @@ pilfer find-keys --json '*token*'
 - `--json` prints one object per line: `file`; `key`, the last name; `path`, the names and list indexes from the file root; `kind`, `file` or `inline`; `open`, true when read from an open session (one in this directory, or one opened in another directory whose `*.pilfer-open` file sits beside the file); `vault_id`, `default` for no label.
 - Text output escapes characters Python treats as non-printable; `--json` uses JSON escapes.
 - Keys that are inline `!vault` values are skipped unless you pass `--include-encrypted-vars`. Inline values are read only from `.yml`, `.yaml`, `.json` and extensionless files; a whole-file vault can have any name. `get` and `update` read an inline value in a file of another name when you name it with `--file FILE`.
-- Exit status: 0 a key matched, 1 none matched, 2 an error. An unreadable possible vault file, or a directory that could not be listed, is an error (exit 2); unreadable non-vault files only warn (a file over 64 MiB counts as unreadable only if its first 64 MiB holds `$ANSIBLE_VAULT;` or a pilfer marker). A vault header is recognised by `$ANSIBLE_VAULT` alone, as Ansible does. It exits 141 if its output pipe closes early.
+- Exit status: 0 a key matched, 1 none matched, 2 an error. With `--json` an error also prints a last line `{"error": ..., "code": ..., "files": [...]}`; `code` says which error (`no_password`, `error`, ...). An unreadable possible vault file, or a directory that could not be listed, is an error (exit 2); unreadable non-vault files only warn (a file over 64 MiB counts as unreadable only if its first 64 MiB holds `$ANSIBLE_VAULT;` or a pilfer marker). A vault header is recognised by `$ANSIBLE_VAULT` alone, as Ansible does. It exits 141 if its output pipe closes early.
 - With `--include-encrypted-vars`, `find-keys` warns about `!vault` values other than `key: !vault |` blocks: list items, flow values, `|-`, `|+` and `>` blocks, and JSON `__ansible_vault` values; their keys are not searched. `rekey` refuses while any exist, and refuses a whole-file vault whose plaintext holds inline vault values. It does not rekey `key: !vault |` blocks in a file of another name (a README, a `.txt`); it prints a note naming those files, so tell the user if one holds real values.
 - The tree walk skips nested git checkouts and directories named `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.vault` and `.ansible`. `.ansible/` holds installed collections and roles, whose test fixtures can be vaults on other passwords; their keys are never found, and they do not make `get` or `update` refuse. Name such a file with `--file FILE` to read it.
 - A whole-file vault with a binary file name (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed: `rekey` refuses while one is in the tree (use `ansible-vault rekey` or move it out), and `find-keys` and `open` warn. Symlinks are not followed, so `rekey` misses a vault reached only through a symlink to outside the tree.
@@ -54,7 +54,8 @@ openssl rand -base64 32 | pilfer set group_vars/all/vault.yml db_password
 - Add `--dry-run` first. It never reads stdin, writes nothing and prints `would update` or `would add`. An agent never passes VALUE, so the dry run checks the file and key path only and prints `The value was not checked: stdin was not read.`
 - Writing the value that is already stored prints `unchanged` and leaves the file alone, so repeating a write is safe.
 - Piped input loses one trailing newline.
-- Exit status for `set` and `update`: 0 done or unchanged, 1 refused or failed, 2 usage error.
+- Exit status for `set` and `update`: 0 done or unchanged, 1 refused or failed, 2 usage error, 3 no vault password, 4 the file is open in a session; `update` also 5 key not found, 6 key in several files. `get` uses the same numbers.
+- With `--json`, `set` and `update` print one object: `file`, `key`, `action` (`added`, `updated` or `unchanged`), `dry_run`, `value_checked`. A failure prints `{"error": ..., "code": ..., "files": [...]}` on stdout instead: `code` is `ambiguous_key` (and `files` lists the copies), `key_not_found`, `session_open`, `no_password`, `usage` or `error`. It never holds a value.
 - Do not pass the value as an argument: pilfer warns, because it shows in `ps` and shell history. If the user gives you a value in chat, ask them to pipe it themselves.
 
 `update` replaces only a single (scalar) value; a mapping or list is refused. `set` and `update` refuse a key path that touches a YAML anchor, alias or `<<` merge, in whole-file vaults and inline `!vault` files alike; edit those in a `pilfer open` session, which you must not run, so tell the user.
@@ -63,11 +64,11 @@ Key paths use Jinja syntax: `db_password`, `a.b.c`, `users[0].password`, `a['dot
 
 `update` errors:
 
-- The key is in several files: it lists them. Repeat with `--file FILE`.
-- The key does not exist: `update` never creates one. Run `pilfer set FILE KEY`.
-- The key exists only as an inline `!vault` value: add `--include-encrypted-vars`.
+- The key is in several files (exit 6): it lists them. Repeat with `--file FILE`.
+- The key does not exist (exit 5): `update` never creates one. Run `pilfer set FILE KEY`. When a file could not be read it exits 1 instead, because that file may hold the key: do not create it then.
+- The key exists only as an inline `!vault` value (exit 5): add `--include-encrypted-vars`.
 - A file could not be read or decrypted, or a directory listed, and might hold the key: `update` and `get` refuse and name it. If the key was found in one readable file, the refusal names that file and ends with the command to run, such as `pilfer update --file group_vars/all/vault.yml db_password`. Use it when that file holds the copy the user means; otherwise tell the user. With matches, `find-keys` exit 2 adds the same advice.
-- The file is open in a session: see below.
+- The file is open in a session (exit 4): see below.
 
 ## Pipe a value into a command
 
@@ -117,7 +118,7 @@ There is no terminal. `-J` and `--vault-id LABEL@prompt` fail at once instead of
 - Without either, pilfer uses `vault_password_file` or `vault_identity_list` from `ansible.cfg` or the `ANSIBLE_VAULT_*` variables.
 - Then it tries `~/.ansible-vault/.vault-file`, `.vault_password`, `vault_password_file` and `../../vault_password_file`, read as plain password files.
 - Pilfer loads passwords as `ansible-vault` does, so a `vault_password_file` script named by the project's `ansible.cfg` runs whenever a command needs a password, even with `-p`. Do not run `find-keys`, `get`, `update` or `set` in a clone nobody has reviewed. (`status`, `agent-guide` and `completion` load no password.)
-- If none exists, ask the user for one. Do not guess a path or write a password to disk.
+- If none exists, ask the user for one. Do not guess a path or write a password to disk. A command that loads no password exits 3 (`find-keys` and `status` exit 2, with code `no_password` under `--json`).
 
 ## Rotate the vault password
 

@@ -127,7 +127,7 @@ def _read_plain_password_file(path: str) -> VaultSecret:
     try:
         secret.load()
     except AnsibleError as exc:
-        raise PilferError(f"vault password: {exc}") from None
+        raise PilferError(f"vault password: {exc}", code="no_password") from None
     return secret
 
 
@@ -155,7 +155,8 @@ def require_terminal_for_prompt(asked_by: str, instead: str) -> None:
     if not _can_prompt():
         raise PilferError(
             f"{asked_by} asks for the password on a terminal, and there is none here. "
-            f"Use {instead}."
+            f"Use {instead}.",
+            code="no_password",
         )
 
 
@@ -183,7 +184,8 @@ def require_terminal_if_prompting(sources=None) -> None:
             raise PilferError(
                 "ask_vault_pass (ansible.cfg or ANSIBLE_ASK_VAULT_PASS) asks for the password "
                 "on a terminal, and there is none here. Turn that setting off, or use "
-                "-p FILE or --vault-id LABEL@FILE."
+                "-p FILE or --vault-id LABEL@FILE.",
+                code="no_password",
             )
     elif flag:
         require_terminal_for_prompt(flag, "-p FILE or --vault-id LABEL@FILE")
@@ -205,7 +207,7 @@ def load_secrets(sources=None) -> Secrets:
     if not (password_files or vault_ids or sources.ask or C.DEFAULT_VAULT_PASSWORD_FILE):
         fallback = fallback_password_file()
         if fallback is None:
-            raise PilferError(NO_SOURCE_MESSAGE)
+            raise PilferError(NO_SOURCE_MESSAGE, code="no_password")
         return [(C.DEFAULT_VAULT_IDENTITY, _read_plain_password_file(fallback))]
     # Before any password script runs: fail with nothing half done.
     require_terminal_if_prompting(sources)
@@ -223,7 +225,7 @@ def load_secrets(sources=None) -> Secrets:
             initialize_context=False,
         )
     except AnsibleError as exc:
-        raise PilferError(f"vault password: {exc}") from None
+        raise PilferError(f"vault password: {exc}", code="no_password") from None
 
 
 @dataclass(frozen=True)
@@ -391,7 +393,7 @@ def load_new_secret(
             secret = get_file_vault_secret(filename=source, vault_id=label, loader=loader)
         secret.load()
     except AnsibleError as exc:
-        raise PilferError(f"new vault password: {exc}") from None
+        raise PilferError(f"new vault password: {exc}", code="no_password") from None
     return vault_id, secret
 
 
@@ -400,7 +402,7 @@ def is_plain_password_file(path: str) -> bool:
     try:
         secret = get_file_vault_secret(filename=path, loader=DataLoader())
     except AnsibleError as exc:
-        raise PilferError(f"vault password: {exc}") from None
+        raise PilferError(f"vault password: {exc}", code="no_password") from None
     # ScriptVaultSecret and ClientScriptVaultSecret subclass FileVaultSecret.
     return type(secret) is FileVaultSecret
 

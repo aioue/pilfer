@@ -6,11 +6,63 @@ here so every module can use them without importing cli.py.
 cli.py re-exports them; `from pilfer.cli import PilferError, safe_text` keeps working.
 """
 
+import json
 import os
+import sys
+
+# Failure codes a script can test without parsing English. Each names the exit
+# status of the commands that change or read a value (open, close, rekey, set,
+# update, get); anything without a code of its own is "error", exit 1. 2 stays
+# argparse's usage error. find-keys and status keep their older contract (any
+# error is exit 2) and report the code only in --json output.
+EXIT_STATUS = {
+    "error": 1,
+    "usage": 2,
+    "no_password": 3,
+    "session_open": 4,
+    "key_not_found": 5,
+    "ambiguous_key": 6,
+    "no_session": 7,
+    "interrupted": 130,
+}
 
 
 class PilferError(Exception):
-    """Operational failure that should produce a non-zero exit."""
+    """Operational failure that should produce a non-zero exit.
+
+    code is a key of EXIT_STATUS. files names the files the failure is about
+    (the copies of an ambiguous key, the files that could not be read), for
+    --json output. Neither may carry a secret value: the message rule applies.
+    """
+
+    def __init__(self, message: str = "", *, code: str = "error", files=()):
+        super().__init__(message)
+        self.code = code if code in EXIT_STATUS else "error"
+        self.files = [os.fspath(name) for name in files]
+
+
+def error_code(exc: BaseException) -> str:
+    """The failure code of any exception: a PilferError's own, else "error"."""
+    return exc.code if isinstance(exc, PilferError) else "error"
+
+
+def print_failure(message: str, code: str, files=(), *, as_json: bool, prefix: str) -> None:
+    """Report the failure that ends a command: prose on stderr, or with --json one line on stdout.
+
+    The JSON line goes to stdout, not stderr, so that under --json stdout is
+    nothing but JSON: a script reads one stream and tells a failure from a
+    result by its "error" key, while stderr keeps the per-file warnings in
+    prose. get, whose stdout is the secret, has no --json, so a failure is
+    never written into the pipe that carries a value.
+    message is the same text the prose view prints, which never holds a value.
+    Default ensure_ascii, as find-keys --json: control and bidi characters in a
+    file or key name arrive as \\u escapes.
+    """
+    if as_json:
+        record = {"error": message, "code": code, "files": [os.fspath(name) for name in files]}
+        print(json.dumps(record))
+    else:
+        print(f"{prefix}{safe_multiline(message)}", file=sys.stderr)
 
 
 def safe_text(text: str) -> str:

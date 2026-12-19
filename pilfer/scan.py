@@ -442,7 +442,8 @@ def assert_no_orphaned_open_state(scan: ProjectScan | None = None):
             f"A session is open in {safe_text(rel_dir(root))} and holds "
             + ", ".join(files[:5])
             + (" ..." if len(files) > 5 else "")
-            + "; run 'pilfer close' there first."
+            + "; run 'pilfer close' there first.",
+            code="session_open",
         )
 
     details = []

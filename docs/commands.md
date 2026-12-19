@@ -166,6 +166,40 @@ Pilfer reads every file in the tree to find vaults. A file that cannot be opened
 - Symlinks are not followed, so `rekey` does not see a vault reached only through a symlink to outside the tree.
 - Directories named `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.vault` and `.ansible` (installed collections and roles) are not read at all, so a vault there is neither found nor unreadable. See [Safety](safety.md#surprising-by-design-behaviours).
 
+## Exit status and JSON errors
+
+The commands that read or change values exit with a fixed status for each common failure, so a script can act on it without reading the message:
+
+| Status | `--json` code | Meaning | Commands |
+|--------|---------------|---------|----------|
+| 0 | | Done | all |
+| 1 | `error` | Any other failure or refusal | all |
+| 2 | `usage` | Bad command line | all |
+| 3 | `no_password` | No vault password could be loaded: no source, a prompt with no terminal, a password file or script that failed | `open`, `close`, `rekey`, `get`, `set`, `update` |
+| 4 | `session_open` | A pilfer session is open: the file is open (`get`, `set`, `update`), or one is already open (`open`, `rekey`) | `open`, `rekey`, `get`, `set`, `update` |
+| 5 | `key_not_found` | The key is in no vault file, or only as an inline value without `--include-encrypted-vars` | `get`, `update` |
+| 6 | `ambiguous_key` | The key is in several files; pass `--file` | `get`, `update` |
+| 7 | `no_session` | `close` found no session in this directory | `close` |
+| 130 | `interrupted` | Ctrl-c | all |
+| 141 | | The output pipe closed early | `find-keys`, `get` |
+
+A key that is not found while some file could not be read exits 1, not 5: that file may hold it, so a script must not create the key.
+
+`find-keys` and `status` keep their older contract: 2 for any error, and `find-keys` exits 1 when nothing matched. Their `--json` error line carries the code.
+
+With `--json` (`status`, `find-keys`, `set`, `update`), a failure prints one JSON line on stdout instead of the `Error:` message:
+
+```json
+{"error": "db_password is in 2 files; pass --file FILE to choose one:\n  a.yml\n  b.yml", "code": "ambiguous_key", "files": ["a.yml", "b.yml"]}
+```
+
+- `error` is the message the text view prints. `files` names the files the failure is about, or is empty. Neither ever holds a value.
+- It is the last line on stdout. `find-keys --json` may print matches before it, so tell the two apart by the `error` key.
+- stdout, not stderr, so that under `--json` stdout is only JSON and a script reads one stream. stderr keeps the per-file warnings in prose.
+- `get` has no `--json`: its stdout is the value, and an error there would be fed to the command reading the pipe. Use its exit status, and `pilfer find-keys --json KEY` to list the files that hold a key.
+
+`set --json` and `update --json` print one object on success: `{"file": "secrets.yml", "key": "db_password", "action": "updated", "dry_run": false, "value_checked": true}`. `action` is `added`, `updated` or `unchanged`, for a dry run too; `dry_run` true means nothing was written. `value_checked` is false for a dry run that read no value.
+
 ## Shell completion
 
 `pilfer completion` prints the script; save it where your shell looks, then open a new shell. Create the directory first if it does not exist.

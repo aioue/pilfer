@@ -884,7 +884,7 @@ class TestVaultSetCLI(VaultSetBase):
 
         with mock.patch.object(cli, "read_value") as read_value:
             self.assertEqual(
-                cli.main(["set", "-p", str(self.password), str(self.vault), "target"]), 1
+                cli.main(["set", "-p", str(self.password), str(self.vault), "target"]), 4
             )
         read_value.assert_not_called()
         self._assert_untouched()
@@ -936,7 +936,7 @@ class TestVaultSetCLI(VaultSetBase):
             check=False,
             cwd=self.directory,
         )
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 7)
         self.assertIn(b"No session open", result.stderr)
         self.assertNotIn(b"No session open", result.stdout)
 

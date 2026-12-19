@@ -255,7 +255,8 @@ def rekey_vault_files(
     prepare_project()
     if session_is_open():
         raise PilferError(
-            f"Session already open ({temp_vault_file_list_path}). Run 'pilfer close' before rekey."
+            f"Session already open ({temp_vault_file_list_path}). Run 'pilfer close' before rekey.",
+            code="session_open",
         )
 
     if rotate_password_file and not include_encrypted_vars:

@@ -330,7 +330,7 @@ class TestFindKeysHardening(FindKeysBase):
             with self.subTest(argv=argv[0]):
                 with mock.patch("pilfer.vault_secrets._can_prompt", return_value=False):
                     code, _, err = self._main(*argv)
-                self.assertEqual(code, 2 if argv[0] == "find-keys" else 1)
+                self.assertEqual(code, 2 if argv[0] == "find-keys" else 3)
                 self.assertEqual(err.count("asks for the password on a terminal"), 1, err)
                 self.assertNotIn("not found", err)
                 self.assertNotIn("no key matched", err)
@@ -563,7 +563,7 @@ class TestUpdate(FindKeysBase):
 
     def test_missing_key_points_to_set(self) -> None:
         code, _, err = self._update("nope.key", "v")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 5)
         self.assertIn("pilfer set FILE KEY", err)
         self._assert_untouched()
 
@@ -572,7 +572,7 @@ class TestUpdate(FindKeysBase):
             self._encrypt("tail: other\n", f"o{number}.yml")
         self._encrypt("tail: other\n", "ev\nil.yml")
         code, _, err = self._update("tail", "v")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 6)
         self.assertIn("is in 9 files", err)
         self.assertIn("  ... and 4 more", err)
         lines = err.splitlines()
@@ -588,7 +588,7 @@ class TestUpdate(FindKeysBase):
     def test_ambiguous_key_lists_files_and_file_picks_one(self) -> None:
         other = self._encrypt("tail: other\n", "other.yml")
         code, _, err = self._update("tail", "v")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 6)
         self.assertIn("--file", err)
         self.assertIn("secrets.yml", err)
         self.assertIn("other.yml", err)
@@ -612,7 +612,7 @@ class TestUpdate(FindKeysBase):
         inline = self._inline()
         before = inline.read_bytes()
         code, _, err = self._update("api.token", "v")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 5)
         self.assertIn("--include-encrypted-vars", err)
         self.assertEqual(inline.read_bytes(), before)
         code, out, err = self._update("--include-encrypted-vars", "api.token", "inline-new")
@@ -627,7 +627,7 @@ class TestUpdate(FindKeysBase):
     def test_refuses_a_file_open_in_a_session(self) -> None:
         self.assertEqual(self._main("open", "-p", str(self.password))[0], 0)
         code, _, err = self._update("tail", "v")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 4)
         self.assertIn("open in a pilfer session", err)
         self.assertEqual(self._main("close", "-p", str(self.password))[0], 0)
 
@@ -780,7 +780,7 @@ class TestGet(FindKeysBase):
     def test_several_files_are_refused_and_file_picks_one(self) -> None:
         self._encrypt("tail: other\n", "other.yml")
         code, out, err = self._get("tail")
-        self.assertEqual((code, out), (1, b""))
+        self.assertEqual((code, out), (6, b""))
         self.assertIn("is in 2 files", err)
         self.assertIn("--file", err)
         self.assertIn("other.yml", err)
@@ -789,14 +789,14 @@ class TestGet(FindKeysBase):
 
     def test_missing_key_is_not_found(self) -> None:
         code, out, err = self._get("nope.key")
-        self.assertEqual((code, out), (1, b""))
+        self.assertEqual((code, out), (5, b""))
         self.assertIn("not found in any vault file", err)
         self.assertNotIn("pilfer set", err)  # get creates nothing, so there is nothing to suggest
 
     def test_inline_value_needs_the_flag(self) -> None:
         self._inline()
         code, out, err = self._get("api.token")
-        self.assertEqual((code, out), (1, b""))
+        self.assertEqual((code, out), (5, b""))
         self.assertIn("pass --include-encrypted-vars to read it", err)
         self.assertNotIn(INLINE_SECRET, err)
         code, out, err = self._get("--include-encrypted-vars", "api.token")
@@ -807,7 +807,7 @@ class TestGet(FindKeysBase):
     def test_a_file_open_in_a_session_is_refused(self) -> None:
         self.assertEqual(self._main("open", "-p", str(self.password))[0], 0)
         code, out, err = self._get("tail")
-        self.assertEqual((code, out), (1, b""))
+        self.assertEqual((code, out), (4, b""))
         self.assertIn("open in a pilfer session", err)
         self.assertNotIn("done", err.replace("pilfer session", ""))
         self.assertEqual(self._main("close", "-p", str(self.password))[0], 0)
@@ -915,7 +915,7 @@ class TestUpdateHardening(FindKeysBase):
             count.unlink(missing_ok=True)
             with self.subTest(argv=argv[0]):
                 code, _, err = self._main(argv[0], "-p", str(script), *argv[1:])
-                self.assertEqual(code, 2 if argv[0] == "find-keys" else 1, err)
+                self.assertEqual(code, 2 if argv[0] == "find-keys" else 3, err)
                 self.assertEqual(count.read_text().count("x"), 1, err)
                 self.assertEqual(err.count("vault password:"), 1, err)
                 self.assertNotIn("not found", err)
@@ -1084,7 +1084,7 @@ class TestAnsibleInstallDirIsSkipped(FindKeysBase):
         # The same tree under any other name is the project's: still fail closed.
         os.rename(self.directory / ".ansible", self.directory / "ansible")
         code, out, err = self._get("tail")
-        self.assertEqual((code, out), (1, b""))
+        self.assertEqual((code, out), (6, b""))
         self.assertIn("is in 2 files", err)
         self.assertIn("ansible/collections/ansible_collections/ansible/windows/", err)
 
