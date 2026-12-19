@@ -21,6 +21,9 @@ jobs:
       pull-requests: write
       checks: read
       statuses: read
+    # @main, where every other action here is pinned to a commit: the workflow
+    # lives in this account's own repository, so whoever can change it can
+    # change this file too, and a pin would only add a bump here per change there.
     uses: aioue/.github/.github/workflows/bot-pr-merge.yml@main
     with:
       # release.yml from a branch is a dry run: it validates and builds but
