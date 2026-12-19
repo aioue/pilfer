@@ -5,6 +5,7 @@
 import base64
 import bisect
 import collections
+import functools
 import hashlib
 import itertools
 import json
@@ -135,6 +136,19 @@ class SecretLineDeleted(InlineCloseRefusal):
 
     var_name: str
     span_id: int
+
+
+@dataclass
+class SecretCopyLeft(InlineCloseRefusal):
+    """The marked value would be encrypted, but a plaintext copy stays elsewhere in the file.
+
+    edited is True when the copy is of the new value, False when it is of the
+    value as opened. Either way close would publish the copy.
+    """
+
+    var_name: str
+    span_id: int
+    edited: bool
 
 
 def _line_start(content: bytes, index: int) -> int:
@@ -706,20 +720,50 @@ def _hash_text_matches(text: str, plain_hash: str) -> bool:
     return False
 
 
-def _secret_in_yaml_scalars(content: bytes, plain_hash: str) -> bool:
-    """True if any scalar in the file, key or value, in any style, is the opened secret.
+def _hash_variants(text: str) -> set[str]:
+    """The sha256 hex digests _hash_text_matches accepts for text."""
+    stripped = text.rstrip("\r\n")
+    return {
+        hashlib.sha256(candidate.encode("utf-8")).hexdigest()
+        for candidate in (text, text + "\n", stripped, stripped + "\n")
+    }
+
+
+# Close checks every opened value against the same file: parse and hash its
+# scalars once per file content, not once per value.
+@functools.lru_cache(maxsize=4)
+def _scalar_hash_counts(content: bytes) -> collections.Counter:
+    _text, documents = compose(content)
+    counts: collections.Counter = collections.Counter()
+    for root in documents:
+        for node in _nodes(root):
+            if isinstance(node, yaml.ScalarNode):
+                counts.update(_hash_variants(node.value))
+    return counts
+
+
+def _secret_scalar_count(content: bytes, plain_hash: str) -> int:
+    """How many scalars in the file, keys or values, in any style, are the secret.
 
     The YAML parser reads it however it was re-quoted, escaped, or moved: under
     another key, into a list, into a block. Comments are not scalars;
-    plaintext_still_in_content covers those. A file that does not parse raises
+    _plaintext_count covers those. A file that does not parse raises
     OpenedFileError: close cannot tell whether the secret is gone, so it stops.
     """
-    _text, documents = compose(content)
-    return any(
-        isinstance(node, yaml.ScalarNode) and _hash_text_matches(node.value, plain_hash)
-        for root in documents
-        for node in _nodes(root)
-    )
+    return _scalar_hash_counts(content)[plain_hash]
+
+
+def _baseline_scalar_count(baseline: bytes | None, plain_hash: str) -> int:
+    """_secret_scalar_count of the file as it was before open; 0 when unknown.
+
+    0 is the fail-closed answer: every copy then counts as new.
+    """
+    if baseline is None:
+        return 0
+    try:
+        return _secret_scalar_count(baseline, plain_hash)
+    except OpenedFileError:
+        return 0
 
 
 def _yaml_key_has_vault_value(content: bytes, var_name: str) -> bool:
@@ -731,20 +775,54 @@ def _yaml_key_has_vault_value(content: bytes, var_name: str) -> bool:
     return pattern.search(content) is not None
 
 
-def plaintext_still_in_content(content: bytes, plaintext: bytes) -> bool:
-    """True if the exact opened secret bytes still appear anywhere in content.
+# A secret shorter than this many bytes is counted only where it stands as a
+# whole token, so a PIN of 80 is not found inside port 8080 and close does not
+# refuse for ever. A longer one is counted anywhere, even inside a word: a copy
+# pasted next to other text must still be found.
+SHORT_SECRET_BYTES = 8
+_WORD_BYTE = re.compile(rb"[A-Za-z0-9_]")
 
-    Covers comments, bare lines, nested flow, and other shapes the structured
-    YAML scalar scanner can miss. Fail closed: short tokens may false-positive.
+
+@functools.lru_cache(maxsize=4)
+def _without_ciphertext(content: bytes) -> bytes:
+    """content with the hex body of each `key: !vault |` value cut out.
+
+    Ciphertext is long runs of hex, which a hex secret could match by chance.
+    The `key: !vault |` line itself stays: a comment on it is still read.
     """
-    if not plaintext:
-        return False
-    if plaintext in content:
-        return True
-    stripped = plaintext.rstrip(b"\r\n")
-    if stripped and stripped in content:
-        return True
-    return False
+    cuts = []
+    for span in find_inline_vault_spans(content):
+        body_start = span.start + span.encrypted.find(b"\n") + 1
+        if 0 < body_start <= span.end:
+            cuts.append((body_start, span.end, b""))
+    return splice(content, cuts)
+
+
+def _plaintext_count(content: bytes, plaintext: bytes) -> int:
+    """How many times the secret appears in content as raw bytes, comments included.
+
+    One trailing newline is ignored, as the parser drops it from a quoted value.
+    See SHORT_SECRET_BYTES for the whole-token rule.
+    """
+    secret = plaintext.rstrip(b"\r\n")
+    if not secret:
+        return 0
+    if len(secret) >= SHORT_SECRET_BYTES:
+        return content.count(secret)
+    before = rb"(?<![A-Za-z0-9_])" if _WORD_BYTE.fullmatch(secret[:1]) else b""
+    after = rb"(?![A-Za-z0-9_])" if _WORD_BYTE.fullmatch(secret[-1:]) else b""
+    return len(re.findall(before + re.escape(secret) + after, content))
+
+
+def plaintext_copies_added(content: bytes, plaintext: bytes, baseline: bytes | None) -> bool:
+    """True if content holds more raw copies of the secret than the file did before open.
+
+    baseline is the file as open found it (its .vault backup). A copy that was
+    already in plaintext before open is not pilfer's to refuse; without a
+    baseline every copy counts. Ciphertext bodies are left out of both counts.
+    """
+    before = _plaintext_count(_without_ciphertext(baseline), plaintext) if baseline else 0
+    return _plaintext_count(_without_ciphertext(content), plaintext) > before
 
 
 def _original_plaintext_from_record(record: dict, vault: VaultLib) -> bytes | None:
@@ -755,13 +833,16 @@ def _original_plaintext_from_record(record: dict, vault: VaultLib) -> bytes | No
         return None
 
 
-def _secret_still_present(content: bytes, record: dict, plaintext: bytes) -> bool:
-    """True if the opened secret is still in the file: as raw bytes anywhere
-    (comments included), or as any YAML scalar however it was re-quoted or moved.
+def _secret_still_present(
+    content: bytes, plain_hash: str, plaintext: bytes, baseline: bytes | None
+) -> bool:
+    """True if the file holds a copy of the secret that it did not hold before open:
+    as raw bytes anywhere (comments included), or as any YAML scalar however it
+    was re-quoted or moved.
     """
-    return plaintext_still_in_content(content, plaintext) or _secret_in_yaml_scalars(
-        content, record["plain_hash"]
-    )
+    return plaintext_copies_added(content, plaintext, baseline) or _secret_scalar_count(
+        content, plain_hash
+    ) > _baseline_scalar_count(baseline, plain_hash)
 
 
 def _key_has_decryptable_vault(content: bytes, var_name: str, vault: VaultLib) -> bool:
@@ -788,13 +869,14 @@ def intentional_removal_candidate_names(content: bytes, span_records: list[dict]
 
 
 def unsafe_missing_marker_names(
-    content: bytes, span_records: list[dict], vault: VaultLib
+    content: bytes, span_records: list[dict], vault: VaultLib, baseline: bytes | None = None
 ) -> list[str]:
     """Opened vars unsafe to treat as already-closed / intentionally removed.
 
-    Includes exact plaintext still present anywhere in the file, structured
-    scalar matches, keys that remain without a decryptable !vault value, and
-    garbage !vault placeholders that do not decrypt.
+    Includes plaintext copies the file did not hold before open (baseline, its
+    .vault backup) anywhere in the file, structured scalar matches, keys that
+    remain without a decryptable !vault value, and garbage !vault placeholders
+    that do not decrypt.
     """
     unsafe = []
     for record in span_records:
@@ -804,7 +886,7 @@ def unsafe_missing_marker_names(
             # Corrupt/undecryptable session meta - refuse fail-open removal.
             unsafe.append(name)
             continue
-        if _secret_still_present(content, record, plaintext):
+        if _secret_still_present(content, record["plain_hash"], plaintext, baseline):
             unsafe.append(name)
             continue
         if _yaml_key_present(content, name):
@@ -821,6 +903,7 @@ def recrypt_inline_content(
     span_records: list[dict],
     vault: VaultLib,
     confirm_delete: bool = False,
+    baseline: bytes | None = None,
 ) -> RecryptInlineResult:
     """Re-encrypt marked inline values.
 
@@ -828,6 +911,10 @@ def recrypt_inline_content(
     deletes only when confirm_delete is True and the secret value is gone too.
     Missing markers whose key remains, or whose plaintext still appears under
     another key, are errors.
+
+    The re-encrypted file must hold no plaintext copy of any opened or edited
+    value that the file did not hold before open (baseline, the .vault backup):
+    a copy in a comment would otherwise be published (SecretCopyLeft).
     """
     records = {int(r["id"]): r for r in span_records}
     if len(records) != len(span_records):
@@ -838,6 +925,9 @@ def recrypt_inline_content(
     typed_notes = []
     seen_ids: set[int] = set()
     all_marked = read_marked_values(content)
+    # (name, span id, value, sha256, edited) for each value that must not stay
+    # in plaintext once the marked values are encrypted.
+    must_be_gone: list[tuple[str, int, bytes, str, bool]] = []
 
     for marked in all_marked:
         span_id = marked.span_id
@@ -875,9 +965,19 @@ def recrypt_inline_content(
         # Open proved the parser reads the untouched rendering as exactly the
         # secret, so a hash match means the user did not change it: put the
         # original ciphertext back rather than a new one.
+        opened = _original_plaintext_from_record(record, vault)
+        if opened is None:
+            # Without the opened value, a copy of it left in a comment cannot be found.
+            raise ValueError(
+                f"The session ciphertext for {stored_name!r} could not be decrypted, so close "
+                "cannot check that no copy of it is left in plaintext. Restore the .vault "
+                "backups or use the password that opened the file."
+            )
+        must_be_gone.append((stored_name, span_id, opened, record["plain_hash"], False))
         if plain_hash == record["plain_hash"]:
             replacements.append((marked.start, marked.end, original_encrypted))
         else:
+            must_be_gone.append((stored_name, span_id, plaintext, plain_hash, True))
             # The secret and label of the ciphertext this value was opened from.
             new_cipher = encrypt_like(vault, plaintext, base64.b64decode(record["ciphertext_b64"]))
             line_prefix = record["line_prefix"].encode("utf-8")
@@ -898,6 +998,9 @@ def recrypt_inline_content(
             if marked.yaml_type:
                 typed_notes.append((stored_name, marked.yaml_type))
 
+    # Every marked value encrypted: what is left in plaintext is what close
+    # would publish.
+    new_content = splice(content, replacements)
     missing = set(records) - seen_ids
     # Keys of one name under different parents: a deleted one is not "still
     # there" just because a surviving marker's key shares its name.
@@ -916,13 +1019,16 @@ def recrypt_inline_content(
                 "to treat as intentional removal; restore meta/backups or the "
                 "marker before close."
             )
-        if _secret_still_present(content, record, plaintext):
+        if _secret_still_present(new_content, record["plain_hash"], plaintext, baseline):
             raise MarkerMissingSecretPresent(name, span_id)
         if not confirm_delete:
             raise SecretLineDeleted(name, span_id)
         removed_vars.append(name)
 
-    new_content = splice(content, replacements)
+    for name, span_id, value, value_hash, edited in must_be_gone:
+        if _secret_still_present(new_content, value_hash, value, baseline):
+            raise SecretCopyLeft(name, span_id, edited)
+
     verify_closed(content, new_content, all_marked, vault)
     return RecryptInlineResult(
         content=new_content,

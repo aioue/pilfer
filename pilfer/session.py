@@ -103,11 +103,12 @@ def read_sidecar_kind(vaulted_file_path: str) -> str:
     return kind if kind in ("file", "inline") else "file"
 
 
-def remove_file(path: str) -> None:
-    """Delete a file pilfer wrote, if it is there.
+def remove_file(path: str) -> bool:
+    """Delete a file pilfer wrote, if it is there. False when it is still there.
 
     A failure is printed, not raised: the caller is cleaning up, and whatever
-    is left is reported by the orphan check on the next open.
+    is left is reported by the orphan check on the next open. Callers whose
+    success depends on the removal (close) check the result.
     """
     try:
         os.remove(path)
@@ -118,6 +119,8 @@ def remove_file(path: str) -> None:
             f"Warning: could not remove {safe_text(rel_path(path))}: {exc.strerror}",
             file=sys.stderr,
         )
+        return False
+    return True
 
 
 def sha256_hex(data: bytes) -> str:

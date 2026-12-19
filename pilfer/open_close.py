@@ -25,6 +25,7 @@ from pilfer.inline import (
     MARKER_RE,
     InlineCloseRefusal,
     MarkerMissingSecretPresent,
+    SecretCopyLeft,
     SecretLineDeleted,
     decrypt_inline_content,
     find_inline_vault_spans,
@@ -130,6 +131,21 @@ def _emit_inline_close_refusal(file_path: str, exc: InlineCloseRefusal) -> None:
         print(file=sys.stderr)
         print("  Confirm delete:  pilfer close --confirm-delete", file=sys.stderr)
         print("  Undo:            restore the line, then pilfer close", file=sys.stderr)
+        return
+    if isinstance(exc, SecretCopyLeft):
+        which = "new value" if exc.edited else "value as opened"
+        print(f"⚠️  {file_path} — cannot close (plaintext copy left)", file=sys.stderr)
+        print(
+            f"  Variable:     {safe_text(exc.var_name)}  (# pilfer:vault:{exc.span_id})",
+            file=sys.stderr,
+        )
+        print(
+            f"  Problem:      the {which} also appears elsewhere in the file (a comment, "
+            "another key), which close would leave in plaintext.",
+            file=sys.stderr,
+        )
+        print(file=sys.stderr)
+        print("  Fix:          delete that copy, then pilfer close", file=sys.stderr)
         return
     raise TypeError(f"Unhandled inline close refusal: {exc!r}")
 
@@ -628,7 +644,7 @@ def _recrypt_inline_file(
                 "Inline session metadata has no values; refusing to treat file as "
                 "already re-encrypted (would clear session while plaintext may remain)."
             )
-        unsafe = unsafe_missing_marker_names(current, spans, vault)
+        unsafe = unsafe_missing_marker_names(current, spans, vault, baseline=backup)
         if unsafe:
             raise MarkerMissingSecretPresent(unsafe[0], _span_id_for(unsafe[0], spans) or 0)
         removed_like = intentional_removal_candidate_names(current, spans)
@@ -648,7 +664,9 @@ def _recrypt_inline_file(
 
     # recrypt_inline_content refuses (ValueError) unless its output reads back
     # as the edited file with every opened value decrypting to its edit.
-    result = recrypt_inline_content(current, spans, vault, confirm_delete=confirm_delete)
+    result = recrypt_inline_content(
+        current, spans, vault, confirm_delete=confirm_delete, baseline=backup
+    )
     publish_vault(
         vaulted_file_path, result.content, expected=current, action="close", restore=restore or {}
     )
@@ -676,18 +694,23 @@ def _recrypt_inline_file(
     return result.modified_count > 0
 
 
-def _cleanup_entry_backups(vaulted_file_path: str) -> None:
-    for path in (
-        encrypted_backup_path(vaulted_file_path),
-        hash_backup_path(vaulted_file_path),
-        inline_meta_path(vaulted_file_path),
-        open_sidecar_path(vaulted_file_path),
-    ):
-        remove_file(path)
+def _cleanup_entry_backups(vaulted_file_path: str) -> list[str]:
+    """Delete what open wrote for one file. Returns the paths that could not be removed."""
+    left = [
+        path
+        for path in (
+            encrypted_backup_path(vaulted_file_path),
+            hash_backup_path(vaulted_file_path),
+            inline_meta_path(vaulted_file_path),
+            open_sidecar_path(vaulted_file_path),
+        )
+        if not remove_file(path)
+    ]
     try:
         os.removedirs(backup_dir_for(vaulted_file_path))
     except OSError:
         pass  # not empty: close reports what is left in .vault
+    return left
 
 
 def _drop_nothing_to_close(entries):
@@ -753,6 +776,8 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
     modified_count = 0
     failed = []
     remaining = list(entries)
+    # Files open wrote that close could not delete (warned as they happen).
+    left: list[str] = []
 
     for entry in entries:
         path = entry["path"]
@@ -794,7 +819,7 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
             # stale backups that block the next open. Cost: two fsyncs per file.
             remaining = [e for e in remaining if e["path"] != path]
             write_session(remaining)
-            _cleanup_entry_backups(path)
+            left += _cleanup_entry_backups(path)
         except InlineCloseRefusal as exc:
             _emit_inline_close_refusal(path, exc)
             failed.append(path)
@@ -819,5 +844,18 @@ def recrypt_vault_files(vault_password_file_path=None, confirm_delete: bool = Fa
             file=sys.stderr,
         )
 
-    remove_file(temp_vault_file_list_path)
+    if not remove_file(temp_vault_file_list_path):
+        left.append(temp_vault_file_list_path)
+    if left:
+        # Every file is encrypted, but a sidecar or session list left behind makes
+        # status report plaintext and open refuse, and a .vault hash or inline
+        # metadata file holds a hash of each secret. Exit 0 would hide that.
+        raise PilferError(
+            f"Vault files re-encrypted, but {len(left)} file(s) pilfer wrote could not be "
+            "removed (see the warnings above). They hold no plaintext, but .vault files hold "
+            "hashes of the secrets, and until they are gone 'pilfer status' reports plaintext "
+            "and 'pilfer open' refuses. Fix the permissions and delete them, then run "
+            "'pilfer status'.",
+            files=[rel_path(path) for path in left],
+        )
     return modified_count

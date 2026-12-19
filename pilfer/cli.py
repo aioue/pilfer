@@ -180,7 +180,8 @@ and password that decrypted it, as ansible-vault edit does, so close needs the
 same password sources as open.
 
 Exit status: 0 done, 1 failed (files that failed stay open; fix them and run
-close again), 2 usage error, 3 no vault password, 7 no session open in this
+close again) or could not delete the files open wrote (named; every file is
+encrypted), 2 usage error, 3 no vault password, 7 no session open in this
 directory, 130 interrupted.
 """
 

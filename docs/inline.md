@@ -25,7 +25,8 @@ The `--include-encrypted-vars` flag is only meaningful on `open`. `close` always
 ## Supported forms
 
 - Pilfer opens `key: !vault |` blocks.
-- Ansible also reads `!vault` values in other forms: list items, flow values, `|-`, `|+` and `>` blocks, and JSON `__ansible_vault` values (the format `ansible-inventory` writes). Pilfer does not open or rewrite these, so they stay encrypted. `open` and `find-keys` name the files that have them, and `find-keys` says their keys are not searched.
+- Ansible also reads `!vault` values in other forms: list items, flow values, `|-` and `|+` blocks, and JSON `__ansible_vault` values (the format `ansible-inventory` writes). Pilfer does not open or rewrite these, so they stay encrypted. `open` and `find-keys` name the files that have them, and `find-keys` says their keys are not searched.
+- A `!vault >` (folded) block is reported the same way. Ansible cannot decrypt it either: folding joins the header and ciphertext lines into one.
 - A vault header is recognised by `$ANSIBLE_VAULT` alone, as Ansible does.
 - Inline values are read only from `.yml`, `.yaml`, `.json` and extensionless files, so a README that quotes an `ansible-vault encrypt_string` example is left alone. A whole-file vault can have any name.
 - `rekey` prints a note naming any other file that holds `!vault` blocks, because it did not rekey them. Rename the file or use `ansible-vault` if they are real.
@@ -71,3 +72,15 @@ If you delete the whole opened variable line (key, value and marker), `close` re
 ```
 
 Renaming the key and dropping the marker is also refused if the secret value is still present in the file, including in comments.
+
+If you keep the marker but leave a copy of the value somewhere else in the file, such as `# old password: ...`, `close` refuses rather than publish the copy. This covers the value as opened and the new value you typed:
+
+```text
+⚠️  inventory/group_vars/all/all.yml — cannot close (plaintext copy left)
+  Variable:     db_password  (# pilfer:vault:0)
+  Problem:      the value as opened also appears elsewhere in the file (a comment, another key), which close would leave in plaintext.
+
+  Fix:          delete that copy, then pilfer close
+```
+
+A copy that was in the file in plaintext before `open` does not count, and a value shorter than 8 bytes counts only as a whole word (see [Safety](safety.md#surprising-by-design-behaviours)).
