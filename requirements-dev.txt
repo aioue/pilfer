@@ -1,5 +1,5 @@
 # CI lint and type-check pins. Dependabot bumps this file. A release that fails CI stays open.
-ruff==0.17.7
+ruff==0.17.8
 # Settings in pyproject.toml [tool.ty].
 ty==1.5.0
 # The release build (release.yml): pinned so a publish does not run whatever
