@@ -171,10 +171,29 @@ class TestDeleteText(DeleteBase):
         set_keys(vault, {"a.b": "1", "c": "2"}, str(self.password))
         self.assertEqual(_load(self._text(vault)), {"a": {"b": "1"}, "c": "2"})
 
+    def test_set_refuses_flow_mappings_it_cannot_add_to(self) -> None:
+        for text, key in (
+            # No room for block keys on these lines.
+            ("--- {}\n", "a"),
+            ("&x {}\n", "a"),
+            ("!!map {}\n", "a"),
+            ("{b: 1}\n", "a"),
+            ("a: {b: {}}\n", "a.b.c"),
+            ("a: [{}]\n", "a[0].b"),
+            ("a: {b: 1}\n", "a.c"),
+        ):
+            with self.subTest(text=text):
+                vault = self._encrypt(text)
+                before = vault.read_bytes()
+                with self.assertRaisesRegex(PilferError, "it is a flow mapping"):
+                    set_keys(vault, {key: "new"}, str(self.password))
+                self.assertEqual(vault.read_bytes(), before)
+
     def test_refusals_change_nothing(self) -> None:
         for text, key, message in (
             (NESTED, "aws", "a mapping, not a single value"),
             (NESTED, "users", "a list, not a single value"),
+            ("aws: {}\n", "aws", "is an empty mapping"),
             (NESTED, "users[0]", "renumber"),
             (NESTED, "users[7].name", "out of range"),
             (NESTED, "nope", "does not exist"),

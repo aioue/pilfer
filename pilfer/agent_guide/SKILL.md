@@ -81,7 +81,7 @@ Delete a key only when the user asked for that key to go. `delete` does not ask 
 
 - Run `--dry-run`. It prints `would delete KEY in FILE` and writes nothing.
 - Search the project for uses of the key name, and tell the user if something still reads it.
-- Check with `git status --short FILE` that the vault file has no uncommitted change. A value that was never committed cannot be recovered: tell the user and wait.
+- Check that git holds the value: `git ls-files FILE` must print the file (an ignored or untracked one prints nothing) and `git status --short FILE` must print nothing. Otherwise the value may not be recoverable: tell the user and wait.
 
 `delete` finds the key as `update` does: same `--file`, `--include-encrypted-vars`, vault options and refusals. It differs in these ways:
 

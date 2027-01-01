@@ -583,7 +583,7 @@ def read_marked_values(content: bytes) -> list[MarkedValue]:
         key, value = owner
         start = line_starts[line_of(key.start_mark.index)]
         if value.style in ("|", ">"):
-            end = _block_end(text, value.start_mark.index, value.end_mark.index, line_end)
+            end = block_scalar_end(text, value.start_mark.index, value.end_mark.index, line_end)
         else:
             end = line_end(match.start())
         resolved = value.tag.removeprefix(_YAML_CORE_TAG)
@@ -604,7 +604,7 @@ def read_marked_values(content: bytes) -> list[MarkedValue]:
 _BLOCK_HEADER_RE = re.compile(r"[|>](?P<indicators>[1-9+-]{0,2})")
 
 
-def _block_end(text: str, start: int, end: int, line_end) -> int:
+def block_scalar_end(text: str, start: int, end: int, line_end) -> int:
     """Where a `|` or `>` block's own text ends; start and end are its node's marks.
 
     PyYAML's end mark runs past every trailing blank line. With keep chomping
@@ -621,7 +621,7 @@ def _block_end(text: str, start: int, end: int, line_end) -> int:
     return line_end(last - 1)
 
 
-def _canonical(node: yaml.Node, secret_keys: set[int], vault: VaultLib, active: set[int]):
+def canonical_node(node: yaml.Node, secret_keys: set[int], vault: VaultLib, active: set[int]):
     """A comparable form of a composed YAML node for verify_closed.
 
     Scalars are (tag, text). A !vault scalar, and the value of a key whose node
@@ -640,13 +640,13 @@ def _canonical(node: yaml.Node, secret_keys: set[int], vault: VaultLib, active: 
     active.add(id(node))
     try:
         if isinstance(node, yaml.SequenceNode):
-            return [_canonical(item, secret_keys, vault, active) for item in node.value]
+            return [canonical_node(item, secret_keys, vault, active) for item in node.value]
         return [
             (
-                _canonical(key, secret_keys, vault, active),
+                canonical_node(key, secret_keys, vault, active),
                 ("secret", value.value.encode("utf-8"))
                 if key.start_mark.index in secret_keys and isinstance(value, yaml.ScalarNode)
-                else _canonical(value, secret_keys, vault, active),
+                else canonical_node(value, secret_keys, vault, active),
             )
             for key, value in node.value
         ]
@@ -669,8 +669,8 @@ def verify_closed(edited: bytes, closed: bytes, marked: list[MarkedValue], vault
     except OpenedFileError:
         raise ValueError("re-encrypted file would not parse as YAML; nothing written") from None
     secret_keys = {m.key_index for m in marked}
-    want = [_canonical(doc, secret_keys, vault, set()) for doc in edited_docs]
-    got = [_canonical(doc, set(), vault, set()) for doc in closed_docs]
+    want = [canonical_node(doc, secret_keys, vault, set()) for doc in edited_docs]
+    got = [canonical_node(doc, set(), vault, set()) for doc in closed_docs]
     if want != got:
         raise ValueError(
             "re-encrypted file would not read back as the edited file; nothing written"

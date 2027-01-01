@@ -24,23 +24,23 @@ import yaml
 from ansible.parsing.vault import VaultLib
 
 from pilfer.errors import PilferError
-from pilfer.inline import _block_end, _canonical, compose
+from pilfer.inline import block_scalar_end, canonical_node, compose
 from pilfer.key_paths import PathSegment, parse_key_path
 from pilfer.publish import locked_by_path, publish_vault
 from pilfer.vault_secrets import VaultLabelError
 from pilfer.vault_set import (
-    _SHARED_MESSAGE,
-    _after_last_line,
-    _compose_vault_text,
-    _has_merge_key,
-    _inline_span,
-    _locate,
-    _nodes_on_path,
-    _os_error_detail,
-    _publish_text,
-    _read_unopened,
-    _read_vault_text,
-    _shared_on_path,
+    SHARED_MESSAGE,
+    after_last_line,
+    compose_vault_text,
+    has_merge_key,
+    inline_span,
+    locate_node,
+    nodes_on_path,
+    os_error_detail,
+    publish_vault_text,
+    read_unopened,
+    read_vault_text,
+    shared_on_path,
     shown_path,
 )
 
@@ -73,7 +73,7 @@ def delete_key(
     except VaultLabelError as exc:
         raise PilferError(str(exc)) from None
     except OSError as exc:
-        raise PilferError(_os_error_detail(exc, path)) from None
+        raise PilferError(os_error_detail(exc, path)) from None
 
 
 def delete_inline_value(path: str | os.PathLike, key: str, *, check_only: bool = False) -> int:
@@ -88,25 +88,25 @@ def delete_inline_value(path: str | os.PathLike, key: str, *, check_only: bool =
     try:
         return _delete_inline(path, keypath, check_only)
     except OSError as exc:
-        raise PilferError(_os_error_detail(exc, path)) from None
+        raise PilferError(os_error_detail(exc, path)) from None
 
 
 @locked_by_path
 def _delete_from_vault(path: Path, keypath: list, vault_password_file, check_only: bool) -> int:
-    source = _read_vault_text(path, vault_password_file)
-    root = _compose_vault_text(source.text)
+    source = read_vault_text(path, vault_password_file)
+    root = compose_vault_text(source.text)
     if not isinstance(root, yaml.MappingNode | None):
         raise PilferError("vault plaintext is not a YAML mapping")
     edited, comments = _cut(source.text, root, keypath)
-    _publish_text(path, source, edited, action="delete", check_only=check_only)
+    publish_vault_text(path, source, edited, action="delete", check_only=check_only)
     return comments
 
 
 @locked_by_path
 def _delete_inline(path: Path, keypath: list, check_only: bool) -> int:
-    original = _read_unopened(path)
+    original = read_unopened(path)
     # update's refusals: not exactly one !vault value, a shared anchor, another form.
-    span = _inline_span(path, original, keypath)
+    span = inline_span(path, original, keypath)
     text, documents = compose(original)
     # A file can hold several YAML documents; take the one the value is in.
     offset = len(original[: span.start].decode("utf-8"))
@@ -125,17 +125,19 @@ def _delete_inline(path: Path, keypath: list, check_only: bool) -> int:
 def _cut(text: str, root: yaml.Node | None, keypath: list) -> tuple[str, int]:
     """text without the pair at keypath, and the number of comment lines left above it."""
     shown = shown_path(keypath)
-    depth, container, node, _ = _locate(root, keypath)
+    depth, container, node, _ = locate_node(root, keypath)
     # A mapping with a << merge: deleting a key that overrides a merged one would not
     # remove it but bring the merged value back.
-    if _shared_on_path(root, keypath[: depth + 1]) or _has_merge_key(container):
-        raise PilferError(_SHARED_MESSAGE.format(shown=shown))
+    if shared_on_path(root, keypath[: depth + 1]) or has_merge_key(container):
+        raise PilferError(SHARED_MESSAGE.format(shown=shown))
     if node is None or container is None:
         raise PilferError(f"{shown} does not exist", code="key_not_found")
     if not isinstance(node, yaml.ScalarNode):
-        what = "a mapping" if isinstance(node, yaml.MappingNode) else "a list"
+        what = "mapping" if isinstance(node, yaml.MappingNode) else "list"
+        if not node.value:
+            raise PilferError(f"{shown} is an empty {what}, not a single value; {_OPEN_SESSION}")
         raise PilferError(
-            f"{shown} is {what}, not a single value; delete its keys one at a time, "
+            f"{shown} is a {what}, not a single value; delete its keys one at a time, "
             f"or {_OPEN_SESSION}"
         )
     if container.flow_style:
@@ -171,14 +173,14 @@ def _value_end(text: str, node) -> int:
     """Offset of the line after a scalar. A comment on its last line goes with it."""
     start, end = node.start_mark.index, node.end_mark.index
     if node.style in ("|", ">"):
-        return _block_end(text, start, end, lambda index: _line_end(text, index))
+        return block_scalar_end(text, start, end, lambda index: _line_end(text, index))
     return _line_end(text, end)
 
 
 def _comment_lines_above(text: str, container: yaml.MappingNode, index: int, start: int) -> int:
     """How many comment lines sit directly above the key. They are counted, never shown."""
     # Not above the previous value: a `#` line in a block scalar is its content.
-    floor = _after_last_line(text, container.value[index - 1][1]) if index else 0
+    floor = after_last_line(text, container.value[index - 1][1]) if index else 0
     count = 0
     for line in reversed(text[floor:start].splitlines()):
         if not line.lstrip(" ").startswith("#"):
@@ -196,7 +198,7 @@ def _leave_empty(text: str, root, parent: list, container, start: int, end: int)
     parent with an anchor or tag after its colon).
     """
     if parent and isinstance(parent[-1], str):
-        *_, (key_node, _) = _nodes_on_path(root, parent)
+        *_, (key_node, _) = nodes_on_path(root, parent)
         colon = re.compile(r" *:").match(text, key_node.end_mark.index)
         if colon and container.start_mark.index == container.value[0][0].start_mark.index:
             return f"{text[: colon.end()]} {{}}{text[colon.end() : start]}{text[end:]}"
@@ -221,10 +223,10 @@ def _check_cut(
         _, before = compose(text.encode("utf-8"))
         _, after = compose(new_text.encode("utf-8"))
         want = [
-            _canonical(_without_pair(document, key_at), set(), no_secrets, set())
+            canonical_node(_without_pair(document, key_at), set(), no_secrets, set())
             for document in before
         ]
-        got = [_canonical(document, set(), no_secrets, set()) for document in after]
+        got = [canonical_node(document, set(), no_secrets, set()) for document in after]
     except (ValueError, RecursionError):
         raise refusal from None
     if want != got:

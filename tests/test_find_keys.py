@@ -977,7 +977,7 @@ class TestUpdateHardening(FindKeysBase):
         (self.directory / "other.yml").write_bytes(
             _vault("a-different-password").encrypt(b"tail: stale\n")
         )
-        note = "to get or update a key listed above, pass --file FILE"
+        note = "to get, update or delete a key listed above, pass --file FILE"
         code, out, err = self._find("tail")
         self.assertEqual(code, 2)
         self.assertEqual(out.splitlines(), ["secrets.yml: tail"])

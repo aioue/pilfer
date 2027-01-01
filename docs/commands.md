@@ -141,7 +141,7 @@ To check whether an update can be made before an action you cannot undo, such as
 - Before writing, pilfer checks that the rest of the file reads back unchanged, and refuses if it does not.
 - An inline `!vault` value is removed without being decrypted, so that needs no vault password unless the tree also holds whole-file vaults to search.
 
-From Python, `pilfer.vault_delete.delete_key(path, key, password_file)` deletes a key from a whole-file vault, with the same arguments and errors as [`set_keys`](#set-values-from-python).
+From Python, `pilfer.vault_delete.delete_key(path, key, password_file)` deletes a key from a whole-file vault. `password_file`, `check_only` and the errors are as for [`set_keys`](#set-values-from-python).
 
 ## Preview a change, and unchanged values
 
@@ -175,7 +175,7 @@ Pilfer reads every file in the tree to find vaults. A file that cannot be opened
   If group_vars/all/vault.yml holds the copy you want, read it with --file (and your other options):
     pilfer get --file group_vars/all/vault.yml db_password
   ```
-- `find-keys` still lists the matches it found. When there are any, it adds `pilfer: N file(s) could not be read, so matches in them are not listed; to get or update a key listed above, pass --file FILE`.
+- `find-keys` still lists the matches it found. When there are any, it adds `pilfer: N file(s) could not be read, so matches in them are not listed; to get, update or delete a key listed above, pass --file FILE`.
 - A whole-file vault whose name has a binary suffix (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed. `rekey` refuses while one is in the tree, and `find-keys` and `open` warn about it. Use `ansible-vault rekey`, or move it out of the tree.
 - Symlinks are not followed, so `rekey` does not see a vault reached only through a symlink to outside the tree.
 - Directories named `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.vault` and `.ansible` (installed collections and roles) are not read at all, so a vault there is neither found nor unreadable. See [Safety](safety.md#surprising-by-design-behaviours).

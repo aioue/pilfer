@@ -411,7 +411,7 @@ def run_find_keys(args) -> int:
         # view adds nothing; --json still ends with the error line.
         message = f"{len(failures)} file(s) could not be read, so matches in them are not listed"
         if hits:
-            message += "; to get or update a key listed above, pass --file FILE"
+            message += "; to get, update or delete a key listed above, pass --file FILE"
         if hits or args.json:
             print_failure(
                 message,

@@ -1237,7 +1237,7 @@ class TestRound1Fixes(VaultSetBase):
 
     def test_a_shared_anchor_is_refused_and_the_file_untouched(self) -> None:
         # `aliased mapping` passes the round-trip check (its copy keeps the sharing), so
-        # _shared_on_path is what refuses it.
+        # shared_on_path is what refuses it.
         cases = {
             "alias": ("a: &x v\nb: *x\n", "a", "w"),
             "aliased mapping": ("defaults: &d {token: abc}\nprod: *d\n", "prod.token", "X"),
