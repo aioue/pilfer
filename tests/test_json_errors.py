@@ -238,11 +238,82 @@ class TestJsonResults(JsonErrorBase):
         )
 
 
+class TestCreate(JsonErrorBase):
+    """create adds a key and never touches one that exists; otherwise it is set."""
+
+    def _create(self, *args: str):
+        return self._main("create", "-p", str(self.password), *args)
+
+    def test_adds_what_set_would_add(self) -> None:
+        for args in (
+            ("secrets.yml", "fresh", "x"),
+            ("--json", "secrets.yml", "aws.dev.key", "x"),
+            ("--dry-run", "secrets.yml", "fresh"),
+        ):
+            with self.subTest(args=args):
+                results = []
+                for name in ("set", "create"):
+                    self.vault.write_bytes(self.before)
+                    shown = self._main(name, "-p", str(self.password), *args)
+                    results.append((shown, self._plain()))
+                self.assertEqual(results[0][0][0], 0)
+                self.assertEqual(results[0], results[1])
+
+    def test_refuses_any_key_that_exists(self) -> None:
+        self._encrypt("null_one:\nd: &d\n  t: 1\ne: *d\nempty: {}\n", "odd.yml")
+        for file, key, value in (
+            ("secrets.yml", "tail", NEW_VALUE),
+            ("secrets.yml", "tail", "done"),  # the stored value: still not "unchanged"
+            ("secrets.yml", "aws", NEW_VALUE),
+            ("secrets.yml", "users[0].password", NEW_VALUE),
+            ("odd.yml", "null_one", NEW_VALUE),
+            ("odd.yml", "empty", NEW_VALUE),
+            ("odd.yml", "d.t", NEW_VALUE),
+        ):
+            with self.subTest(key=key, value=value):
+                before = (self.directory / file).read_bytes()
+                code, out, err = self._create("--json", file, key, value)
+                self.assertEqual(code, 8)
+                record = self._error(out)
+                self.assertEqual(record["code"], "key_exists")
+                self.assertIn("pilfer update --file FILE KEY", record["error"])
+                self.assertEqual((self.directory / file).read_bytes(), before)
+                self._no_secret(out + err)
+
+    def test_refuses_before_it_reads_a_value(self) -> None:
+        with self._no_value_read():
+            self.assertEqual(self._create("secrets.yml", "tail")[0], 8)
+            self.assertEqual(self._create("--dry-run", "secrets.yml", "tail")[0], 8)
+
+    def test_second_create_is_refused(self) -> None:
+        self.assertEqual(self._create("secrets.yml", "fresh", "one")[0], 0)
+        self.assertEqual(self._create("secrets.yml", "fresh", "two")[0], 8)
+        self.assertEqual(self._plain()["fresh"], "one")
+
+    def test_fills_the_mapping_delete_leaves(self) -> None:
+        vault = self._encrypt("only: 1\n", "small.yml")
+        self.assertEqual(self._main("delete", "-p", str(self.password), "only")[0], 0)
+        self.assertEqual(self._create("small.yml", "only", "x")[0], 0)
+        self.assertEqual(self._plain(vault), {"only": "x"})
+
+    def test_a_value_that_looks_like_an_option_is_not_echoed(self) -> None:
+        for args in (
+            ("secrets.yml", "fresh", "-" + NEW_VALUE),
+            ("--json", "secrets.yml", "fresh", "-" + NEW_VALUE),
+            ("secrets.yml", "fresh", "x", "-" + NEW_VALUE),
+            ("secrets.yml", "fresh", "-p" + NEW_VALUE),
+        ):
+            with self.subTest(args=args[:-1]):
+                code, out, err = self._main("create", *args)
+                self.assertEqual(code, 2)
+                self._no_secret(out + err)
+
+
 class TestExitStatusContract(unittest.TestCase):
     def test_codes_are_documented_in_help(self) -> None:
         parser = _build_argument_parser()
         commands = parser._subparsers._group_actions[0].choices  # type: ignore[union-attr]
-        for name in ("status", "find-keys", "set", "update"):
+        for name in ("status", "find-keys", "set", "create", "update", "delete"):
             text = " ".join(commands[name].format_help().split())
             with self.subTest(command=name):
                 for code in EXIT_STATUS:
@@ -251,7 +322,18 @@ class TestExitStatusContract(unittest.TestCase):
     def test_every_command_documents_its_exit_status(self) -> None:
         parser = _build_argument_parser()
         commands = parser._subparsers._group_actions[0].choices  # type: ignore[union-attr]
-        for name in ("open", "close", "status", "find-keys", "get", "set", "update", "rekey"):
+        for name in (
+            "open",
+            "close",
+            "status",
+            "find-keys",
+            "get",
+            "set",
+            "create",
+            "update",
+            "delete",
+            "rekey",
+        ):
             with self.subTest(command=name):
                 self.assertIn("Exit status:", commands[name].format_help())
 

@@ -24,6 +24,10 @@ from yaml.constructor import ConstructorError
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+# pilfer imports ansible.cli late, and its first import has side effects: it asks sys.stdin for a
+# file descriptor (a mock has none) and can print a deprecation warning to stderr. Import it here,
+# or a test that mocks stdin or expects an empty stderr passes only after one that did the import.
+import ansible.cli  # noqa: F401
 import ansible.constants as C
 from ansible.constants import DEFAULT_VAULT_ID_MATCH
 from ansible.errors import AnsibleError
@@ -1233,7 +1237,7 @@ class TestRound1Fixes(VaultSetBase):
 
     def test_a_shared_anchor_is_refused_and_the_file_untouched(self) -> None:
         # `aliased mapping` passes the round-trip check (its copy keeps the sharing), so
-        # _shared_on_path is what refuses it.
+        # shared_on_path is what refuses it.
         cases = {
             "alias": ("a: &x v\nb: *x\n", "a", "w"),
             "aliased mapping": ("defaults: &d {token: abc}\nprod: *d\n", "prod.token", "X"),
@@ -1524,6 +1528,13 @@ class TestReviewedSetBugs(VaultSetBase):
                     self.assertIn(b"put -- before a value that starts with -", combined)
                     self.assertNotIn(secret[2:].encode(), combined)
                     self._assert_untouched()
+
+    def test_extra_argument_after_double_dash_is_refused_without_echo(self) -> None:
+        for command in (["set", "v.yml"], ["create", "v.yml"], ["update"]):
+            with self.subTest(command=command[0]):
+                result = self._run(*command, "key", "value", "--", "-hunter2SECRET")
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn(b"hunter2SECRET", result.stdout + result.stderr)
 
     def test_attached_short_option_hint_survives_valid_forms(self) -> None:
         result = self._run(

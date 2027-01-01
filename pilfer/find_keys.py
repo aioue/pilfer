@@ -1,6 +1,6 @@
 # Copyright: (c) 2026, Tom Paine <github@aioue.net>
 # GNU General Public License v3.0+ (see PILFER_LICENSE.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
-"""pilfer find-keys, get and update: find vault keys by name, read one, change one.
+"""pilfer find-keys, get, update and delete: find vault keys by name, read, change or drop one.
 
 find-keys reads key names, never values. Whole-file vaults are decrypted in
 memory (a vault hides its key names too, so this reveals them) and the YAML is
@@ -24,6 +24,7 @@ import re
 import shlex
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 from ansible.parsing.vault import AnsibleVaultFormatError
 
@@ -60,6 +61,7 @@ from pilfer.session import (
     refuse_planted_session_links,
     session_is_open,
 )
+from pilfer.vault_delete import check_deletable_path, delete_inline_value, delete_key
 from pilfer.vault_secrets import (
     load_vault,
     require_terminal_if_prompting,
@@ -141,7 +143,28 @@ def _found_keys(documents) -> list:
     return [found for document in documents for found in walk_keys(document)]
 
 
-def _closed_hits(path: str, kind: str, vault: _LazyVault) -> list[KeyHit]:
+# A whole-file vault with one of these names should hold YAML. Not extensionless files:
+# a vaulted key or certificate often has no extension.
+_YAML_SUFFIXES = (".yml", ".yaml", ".json")
+
+
+def _whole_file_documents(path: str, plaintext: bytes, not_yaml: list[str]) -> list:
+    """The YAML documents in a whole-file vault's plaintext, none if it is not YAML.
+
+    A vaulted conf, template or binary holds no keys, and that is no error. Under a YAML
+    name it is probably a broken vars file, whose keys would look missing: add it to
+    not_yaml, for the caller to warn about.
+    """
+    try:
+        return compose(plaintext, ansible_fallback=True)[1]
+    except OpenedFileError as exc:
+        if Path(path).suffix.lower() in _YAML_SUFFIXES:
+            # The message gives the line number, never the text.
+            not_yaml.append(f"pilfer: warning: {safe_text(path)}: {exc}; its keys are not searched")
+        return []
+
+
+def _closed_hits(path: str, kind: str, vault: _LazyVault, not_yaml: list[str]) -> list[KeyHit]:
     data = read_capped(path, "file")
     if kind == "file":
         normalized = normalize_whole_file_vault(data)
@@ -161,10 +184,7 @@ def _closed_hits(path: str, kind: str, vault: _LazyVault) -> list[KeyHit]:
                     f"(file uses vault id '{safe_text(label)}')"
                 ) from None
             raise PilferError("could not decrypt with this vault password") from None
-        try:
-            _, documents = compose(plaintext, ansible_fallback=True)
-        except OpenedFileError:
-            return []  # a vaulted non-YAML file (conf, template, binary) holds no keys
+        documents = _whole_file_documents(path, plaintext, not_yaml)
         return [KeyHit(path, found.path, "file", False, label) for found in _found_keys(documents)]
     _, documents = compose(data, ansible_fallback=True)
     return [
@@ -174,7 +194,9 @@ def _closed_hits(path: str, kind: str, vault: _LazyVault) -> list[KeyHit]:
     ]
 
 
-def _open_hits(path: str, kind: str, include_inline: bool) -> list[KeyHit] | None:
+def _open_hits(
+    path: str, kind: str, include_inline: bool, not_yaml: list[str]
+) -> list[KeyHit] | None:
     """Keys of a file open in a session, read from its plaintext. None if it is not open."""
     if not os.path.exists(open_sidecar_path(path)):
         return None
@@ -182,10 +204,7 @@ def _open_hits(path: str, kind: str, include_inline: bool) -> list[KeyHit] | Non
     if is_whole_file_vault(data):
         return None  # recorded but not yet decrypted: the scan reports it as closed
     if kind == "file":
-        try:
-            _, documents = compose(data, ansible_fallback=True)
-        except OpenedFileError:
-            return []  # a vaulted non-YAML file (conf, template, binary) holds no keys
+        documents = _whole_file_documents(path, data, not_yaml)
         try:
             label = vault_label(read_capped(encrypted_backup_path(path), "file"))
         except Exception:
@@ -220,6 +239,7 @@ def collect_keys(
     """
     hits: list[KeyHit] = []
     failures: list[str] = []
+    not_yaml: list[str] = []
     wanted = os.path.abspath(only_file) if only_file else None
     seen: set[str] = set()
     # A wrong password that loads but does not decrypt fails every vault file:
@@ -258,7 +278,9 @@ def collect_keys(
             listed.add(path)
             if wanted and path != wanted:
                 continue
-            found = attempt(path, _open_hits, path, entry.get("kind", "file"), include_inline)
+            found = attempt(
+                path, _open_hits, path, entry.get("kind", "file"), include_inline, not_yaml
+            )
             if found is not None:
                 seen.add(path)
                 hits.extend(found)
@@ -268,7 +290,7 @@ def collect_keys(
         # one) is plaintext on disk too: read it as open, not as a closed vault.
         if path in listed or not os.path.exists(open_sidecar_path(path)):
             return
-        found = attempt(path, _open_hits, path, read_sidecar_kind(path), include_inline)
+        found = attempt(path, _open_hits, path, read_sidecar_kind(path), include_inline, not_yaml)
         if found is not None:
             seen.add(path)
             hits.extend(found)
@@ -311,9 +333,11 @@ def collect_keys(
         path = os.path.abspath(target["path"])
         if path in seen:
             continue
-        found = attempt(path, _closed_hits, path, target["kind"], vault)
+        found = attempt(path, _closed_hits, path, target["kind"], vault, not_yaml)
         if found:
             hits.extend(found)
+    for line in capped(not_yaml, "pilfer: ... and {n} more warning(s)"):
+        print(line, file=sys.stderr)
     if suppressed:
         print(f"pilfer: {suppressed} more file(s) could not be read", file=sys.stderr)
     return hits, failures
@@ -410,7 +434,7 @@ def run_find_keys(args) -> int:
         # view adds nothing; --json still ends with the error line.
         message = f"{len(failures)} file(s) could not be read, so matches in them are not listed"
         if hits:
-            message += "; to get or update a key listed above, pass --file FILE"
+            message += "; to get, update or delete a key listed above, pass --file FILE"
         if hits or args.json:
             print_failure(
                 message,
@@ -427,13 +451,12 @@ def run_find_keys(args) -> int:
 
 
 def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
-    """The one file and key that update or get acts on, or a PilferError saying why not.
+    """The one file and key that update, delete or get acts on, or a PilferError saying why not.
 
     The lookup is shared so that `get` reads exactly what `update` would change:
-    same tree search, --file, --include-encrypted-vars and refusals. verb ("update"
-    or "read") only words the advice in the messages. Reads key names, never values.
+    same tree search, --file, --include-encrypted-vars and refusals. verb ("update",
+    "delete" or "read") only words the advice in the messages. Reads key names, never values.
     """
-    updating = verb == "update"
     shown = shown_path(keypath)
     if args.file and not is_regular_file(args.file):
         problem = "is not a regular file" if os.path.lexists(args.file) else "does not exist"
@@ -453,7 +476,7 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
         # The failure was reported above; "not found" would be untrue.
         raise PilferError(
             f"{args.file} could not be read (see above)"
-            + ("; nothing was changed" if updating else ""),
+            + ("; nothing was changed" if verb != "read" else ""),
             files=[_shown(name) for name in failed],
         )
     if not targets:
@@ -469,12 +492,12 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
             note = f"; it may be in one of {len(failed)} file(s) that could not be read"
             if not args.file:
                 note += f"; pass --file FILE to {verb} one you know holds it"
-        elif not updating or any(isinstance(segment, int) for segment in keypath):
-            # get has nothing to create; set cannot create a list item, so there is
+        elif verb != "update" or any(isinstance(segment, int) for segment in keypath):
+            # get and delete have nothing to create; set cannot create a list item, so there is
             # nothing to suggest.
             note = ""
         else:
-            note = "; to create it run: pilfer set FILE KEY"
+            note = "; to create it run: pilfer create FILE KEY"
         # Not found, but an unreadable file may hold it: that is not "missing", so
         # a script that would create the key on key_not_found must not.
         raise PilferError(
@@ -493,7 +516,7 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
             files=[_shown(hit.file) for hit in targets],
         )
     if failed and not args.file:
-        # The key may be in a file we could not read too; updating only the
+        # The key may be in a file we could not read too; changing only the
         # readable copy would leave a stale one behind (and reading it could
         # return the stale value). Still a refusal, but name the copy that was
         # found and the exact command that uses it, so the way out is one paste.
@@ -502,7 +525,7 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
         command = " ".join(
             [
                 "pilfer",
-                "update" if updating else "get",
+                "get" if verb == "read" else verb,
                 *(["--include-encrypted-vars"] if targets[0].kind == "inline" else []),
                 "--file",
                 shlex.quote(safe_text(found)),
@@ -570,6 +593,40 @@ def run_update(args) -> int:
         if args.dry_run and value is None:
             print(DRY_RUN_UNCHECKED)
     warn_unused_sources(secrets, safe_text(_shown(target.file)))
+    return 0
+
+
+def run_delete(args) -> int:
+    """Delete an existing key and its value, found by name exactly as update finds it."""
+    require_terminal_if_prompting(sources_from_args(args))
+    keypath = parse_key_path(args.key)
+    check_deletable_path(keypath)
+    vault = _LazyVault(sources_from_args(args))
+    target = _find_target(args, keypath, vault, "delete")
+    file = _shown(target.file)
+    if target.kind == "file":
+        comments = delete_key(file, args.key, vault.get(), check_only=args.dry_run)
+        warn_unused_sources(vault.get(), safe_text(file))
+    else:
+        # Dropped unread, so it needs no password, and one that was passed is not "unused".
+        comments = delete_inline_value(file, args.key, check_only=args.dry_run)
+    if args.json:
+        record = {
+            "file": file,
+            "key": args.key,
+            "action": "deleted",
+            "dry_run": args.dry_run,
+            "comment_lines_above": comments,
+        }
+        print(json.dumps(record))
+        return 0
+    action = "would delete" if args.dry_run else "deleted"
+    print(f"{action} {safe_text(shown_path(keypath))} in {safe_text(file)}")
+    if comments:
+        # Counted, not quoted: a comment in a vault can hold a secret.
+        print(
+            f"{comments} comment line{'s' * (comments != 1)} directly above the key left in place."
+        )
     return 0
 
 

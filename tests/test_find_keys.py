@@ -304,6 +304,43 @@ class TestFindKeysHardening(FindKeysBase):
         self.assertEqual(code, 2)
         self.assertIn("other.conf", err)
 
+    def test_a_yaml_vault_that_does_not_parse_is_warned_about(self) -> None:
+        self._non_yaml_vaults()  # not YAML by name either: no warning
+        broken = {"a.yml": b"ok: 1\nx: [hunter2\n", "b.YAML": b"\xff", "c.json": b'{"x": "hunter2'}
+        for name, plaintext in broken.items():
+            (self.directory / name).write_bytes(_vault().encrypt(plaintext))
+        (self.directory / "no_suffix").write_bytes(_vault().encrypt(b"x: [hunter2\n"))
+        for command, code in ((("find-keys", "nope"), 1), (("delete", "nope"), 5)):
+            with self.subTest(command=command):
+                got, out, err = self._main(command[0], "-p", str(self.password), command[1])
+                self.assertEqual(got, code)
+                self.assertEqual(err.count("its keys are not searched"), 3, err)
+                for name in broken:
+                    self.assertRegex(err, rf"warning: \S*{name}: file ")
+                self.assertRegex(err, r"a\.yml: file does not parse as YAML \(line \d+\)")
+                self.assertNotIn("hunter2", out + err)
+        # A key found elsewhere is still used; the warning does not change the result.
+        code, _, err = self._main("delete", "-p", str(self.password), "--dry-run", "tail")
+        self.assertEqual(code, 0)
+        self.assertIn("a.yml: file does not parse", err)
+        code, _, err = self._main("get", "-p", str(self.password), "--file", "a.yml", "nope")
+        self.assertEqual((code, err.count("its keys are not searched")), (5, 1))
+
+    def test_many_broken_yaml_vaults_are_summarised(self) -> None:
+        for i in range(8):
+            (self.directory / f"b{i}.yml").write_bytes(_vault().encrypt(b"x: [\n"))
+        err = self._find("nope")[2]
+        self.assertEqual(err.count("its keys are not searched"), 5)
+        self.assertIn("... and 3 more warning(s)", err)
+
+    def test_an_open_yaml_file_broken_by_an_edit_is_warned_about(self) -> None:
+        self.assertEqual(self._main("open", "-p", str(self.password))[0], 0)
+        self.vault.write_text("x: [hunter2\n")
+        code, out, err = self._find("tail")
+        self.assertEqual(code, 1)
+        self.assertIn("does not parse as YAML", err)
+        self.assertNotIn("hunter2", out + err)
+
     def test_malformed_envelope_is_reported_as_format_error(self) -> None:
         (self.directory / "bad.yml").write_bytes(b"$ANSIBLE_VAULT;1.1\nzz\n")
         _code, _out, err = self._find("tail")
@@ -564,7 +601,7 @@ class TestUpdate(FindKeysBase):
     def test_missing_key_points_to_set(self) -> None:
         code, _, err = self._update("nope.key", "v")
         self.assertEqual(code, 5)
-        self.assertIn("pilfer set FILE KEY", err)
+        self.assertIn("pilfer create FILE KEY", err)
         self._assert_untouched()
 
     def test_ambiguous_listing_is_capped_and_names_are_escaped(self) -> None:
@@ -977,7 +1014,7 @@ class TestUpdateHardening(FindKeysBase):
         (self.directory / "other.yml").write_bytes(
             _vault("a-different-password").encrypt(b"tail: stale\n")
         )
-        note = "to get or update a key listed above, pass --file FILE"
+        note = "to get, update or delete a key listed above, pass --file FILE"
         code, out, err = self._find("tail")
         self.assertEqual(code, 2)
         self.assertEqual(out.splitlines(), ["secrets.yml: tail"])

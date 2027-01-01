@@ -1,6 +1,6 @@
 # Copyright: (c) 2026, Tom Paine <github@aioue.net>
 # GNU General Public License v3.0+ (see PILFER_LICENSE.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
-"""pilfer set: change scalar values, by key path, in a closed whole-file vault.
+"""pilfer set and create: write scalar values, by key path, in a closed whole-file vault.
 
 Decrypts and encrypts in memory, so plaintext never touches disk. The
 destination is replaced only after the new ciphertext is complete and decrypts
@@ -35,8 +35,10 @@ import copy
 import getpass
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -135,6 +137,7 @@ def set_keys(
     *,
     check_only: bool = False,
     create: bool = True,
+    replace: bool = True,
 ) -> dict[str, str]:
     """Insert or replace scalars, by key path, in one encrypt. Returns key -> added/updated/unchanged.
 
@@ -145,7 +148,8 @@ def set_keys(
     All keys land in one write, so a crash cannot leave some of them set. A new
     key is appended at the end. A key may be a Jinja path (`aws.prod.key`,
     `users[0].password`); missing mappings along it are created. create=False
-    refuses a key that does not exist (pilfer update). If nothing changes, the
+    refuses a key that does not exist (pilfer update), and replace=False one that
+    does (pilfer create), whatever its value. If nothing changes, the
     file bytes are left alone so git does not see a new vault blob. Error
     messages never contain a value or a decrypted line. Every refusal and
     failure is a PilferError.
@@ -168,16 +172,16 @@ def set_keys(
         _check_value(key, value)
 
     try:
-        return _set_keys(path, values, vault_password_file, check_only, create)
+        return _set_keys(path, values, vault_password_file, check_only, create, replace)
     except VaultLabelError as exc:
         raise PilferError(str(exc)) from None
     except OSError as exc:
         # Callers in scripts catch PilferError; an unreadable password file or an
         # unwritable directory must not escape as a bare PermissionError.
-        raise PilferError(_os_error_detail(exc, path)) from None
+        raise PilferError(os_error_detail(exc, path)) from None
 
 
-def _os_error_detail(exc: OSError, path: Path) -> str:
+def os_error_detail(exc: OSError, path: Path) -> str:
     """Name the file and the OS reason only. A failed write on a descriptor has no filename."""
     if not exc.strerror:
         return str(exc)
@@ -214,10 +218,49 @@ def _check_new_top_name(top: str) -> None:
 
 @locked_by_path
 def _set_keys(
-    path: Path, values: Mapping[str, str], vault_password_file, check_only: bool, create: bool
+    path: Path,
+    values: Mapping[str, str],
+    vault_password_file,
+    check_only: bool,
+    create: bool,
+    replace: bool,
 ) -> dict[str, str]:
     """The edit itself. No sidecar recheck before the write is needed: this holds
     vault_file_lock from its first read, and open writes its sidecar under it.
+    """
+    source = read_vault_text(path, vault_password_file)
+    text = source.text
+    actions = {}
+    edited = text
+    for key, value in values.items():
+        edited, actions[key] = _edit_plaintext(edited, key, value, create=create, replace=replace)
+    if edited == text:
+        if check_only:
+            # A no-op edit used to return before the temp write, so a placeholder
+            # that already matched the stored value reported success on a
+            # read-only directory.
+            publish_vault(
+                path, source.original, expected=source.original, action="set", publish=False
+            )
+        return actions
+    publish_vault_text(path, source, edited, action="set", check_only=check_only)
+    return actions
+
+
+@dataclass
+class _VaultText:
+    """A closed whole-file vault as read: its bytes, its text and what decrypted it."""
+
+    original: bytes
+    normalized: bytes
+    vault: VaultLib
+    text: str
+
+
+def read_vault_text(path: Path, vault_password_file) -> _VaultText:
+    """Read and decrypt a closed vault in memory. Shared by set and delete.
+
+    The caller holds vault_file_lock from here to publish_vault_text.
     """
     original = _read_closed_vault(path)
     normalized = normalize_whole_file_vault(original)
@@ -229,28 +272,21 @@ def _set_keys(
         vault = load_vault(vault_password_file)
     try:
         # Decrypt the bytes just read, not the path, so the compare-before-replace
-        # below is against exactly the ciphertext this edit is based on.
+        # in publish_vault_text is against exactly the ciphertext this edit is based on.
         text = vault.decrypt(normalized).decode("utf-8")
     except UnicodeDecodeError:
         raise PilferError(f"{path} did not decrypt to UTF-8") from None
     except Exception:
         raise PilferError(f"could not decrypt {path} with this vault password") from None
+    return _VaultText(original, normalized, vault, text)
 
-    actions = {}
-    edited = text
-    for key, value in values.items():
-        edited, actions[key] = _edit_plaintext(edited, key, value, create=create)
-    if edited == text:
-        if check_only:
-            # A no-op edit used to return before the temp write, so a placeholder
-            # that already matched the stored value reported success on a
-            # read-only directory.
-            publish_vault(path, original, expected=original, action="set", publish=False)
-        return actions
 
-    plaintext = edited.encode("utf-8")
+def publish_vault_text(
+    path: Path, source: _VaultText, edited: str, *, action: str, check_only: bool
+) -> None:
+    """Encrypt edited as source was encrypted and replace the vault, unless check_only."""
     try:
-        ciphertext = encrypt_like(vault, plaintext, normalized)
+        ciphertext = encrypt_like(source.vault, edited.encode("utf-8"), source.normalized)
     except RoundTripError:
         raise PilferError(f"encryption did not round-trip; {path} unchanged") from None
     except Exception as exc:
@@ -259,11 +295,10 @@ def _set_keys(
         raise PilferError(f"could not encrypt {path} ({type(exc).__name__}); unchanged") from None
     # encrypt_like already proved the ciphertext decrypts to plaintext with the
     # secret it was made with (RoundTripError above), so no second decrypt here.
-    publish_vault(path, ciphertext, expected=original, action="set", publish=not check_only)
-    return actions
+    publish_vault(path, ciphertext, expected=source.original, action=action, publish=not check_only)
 
 
-def _read_unopened(path: Path) -> bytes:
+def read_unopened(path: Path) -> bytes:
     """Refuse symlinks, non-files and files open in a pilfer session; return the bytes."""
     if path.is_symlink():
         # os.replace would turn the link into a regular file.
@@ -280,8 +315,8 @@ def _read_unopened(path: Path) -> bytes:
 
 
 def _read_closed_vault(path: Path) -> bytes:
-    """Like _read_unopened, and also refuse plaintext on disk. Returns ciphertext bytes."""
-    original = _read_unopened(path)
+    """Like read_unopened, and also refuse plaintext on disk. Returns ciphertext bytes."""
+    original = read_unopened(path)
     if not is_whole_file_vault(original):
         # A file pilfer opened has its sidecar, refused above. This one was
         # never encrypted, or was decrypted by something other than pilfer.
@@ -293,7 +328,7 @@ def _read_closed_vault(path: Path) -> bytes:
                 "'pilfer update KEY --include-encrypted-vars'."
             )
         else:
-            message += " pilfer set edits whole-file vaults only."
+            message += " set and create edit whole-file vaults only."
         raise PilferError(message)
     return original
 
@@ -342,7 +377,7 @@ def _assign(obj, path: list, value) -> None:
     obj[path[-1]] = value
 
 
-def _locate(root, path: list):
+def locate_node(root, path: list):
     """Walk path through the composed document.
 
     Returns (depth, container, target, loaded_path). target is the node at the
@@ -394,7 +429,15 @@ def _locate(root, path: list):
                     )
                 if not matches:
                     return depth, node, None, resolved + path[depth:]
-                resolved.append(loader.construct_object(matches[0][0]))
+                try:
+                    resolved.append(loader.construct_object(matches[0][0]))
+                except Exception:
+                    # An unknown tag, or a key such as 2023-02-30. The exception quotes
+                    # the key's line, and so the value.
+                    raise PilferError(
+                        f"{shown_path(path[: depth + 1])} is a key pilfer cannot read "
+                        "(a custom tag or an invalid date); edit it in a pilfer open session"
+                    ) from None
                 child = matches[0][1]
             if depth == len(path) - 1:
                 return depth, node, child, resolved
@@ -407,19 +450,19 @@ def _locate(root, path: list):
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 
 # One message for every anchor, alias and << merge refusal.
-_SHARED_MESSAGE = (
+SHARED_MESSAGE = (
     "{shown} touches a YAML anchor, alias or << merge; edit it in a pilfer open session"
 )
 
 
-def _has_merge_key(node) -> bool:
+def has_merge_key(node) -> bool:
     """True if a mapping node has a `<<` merge key: a key missing from its own pairs may come from it."""
     return isinstance(node, yaml.MappingNode) and any(
         isinstance(key, yaml.ScalarNode) and key.tag == MERGE_TAG for key, _ in node.value
     )
 
 
-def _shared_on_path(root, path: list):
+def shared_on_path(root, path: list):
     """True if a node on the path to the edit is reached through an alias too.
 
     The composer returns the same node object for an anchor and each alias of
@@ -466,7 +509,62 @@ def _shared_on_path(root, path: list):
     return False
 
 
-def _after_last_line(text: str, node: yaml.Node) -> int:
+def nodes_on_path(root, path: list):
+    """Yield (key node or None, value node) for each segment of a path that exists."""
+    node = root
+    for segment in path:
+        if isinstance(segment, int):
+            key, node = None, node.value[segment]
+        else:
+            key, node = next(
+                pair
+                for pair in node.value
+                if isinstance(pair[0], yaml.ScalarNode) and pair[0].value == segment
+            )
+        yield key, node
+
+
+_EMPTY_BRACES_RE = re.compile(r"\{ *\}")
+
+
+def _open_empty_braces(text: str, root, parent: list, container) -> tuple[str, int, int] | None:
+    """Make room for block keys where a mapping is written `{}`, which is what delete leaves.
+
+    Returns (text without the braces, offset for the new lines, their indent), or None
+    when container is not such a mapping or block keys cannot go there: inside another
+    flow collection, or at the top level after `---`, an anchor or a tag. A comment on
+    the line of the braces stays there.
+    """
+    if container is None or not container.flow_style:
+        return None
+    on_path = [(None, root), *nodes_on_path(root, parent)]
+    end = container.end_mark.index
+    # Not the start mark: that is at the anchor or tag, when there is one.
+    start = text.rfind("{", container.start_mark.index, end)
+    if not _EMPTY_BRACES_RE.fullmatch(text, start, end) or any(
+        node.flow_style for _, node in on_path[:-1]
+    ):
+        return None
+    # After a byte order mark, which stays the first character of the file.
+    line_start = text.rfind("\n", 0, start) + 1 or int(text.startswith("\ufeff"))
+    newline = text.find("\n", end)
+    line_end = len(text) if newline < 0 else newline + 1
+    before, after = text[line_start:start], text[end:line_end]
+    if not before.strip(" "):
+        # `{}` alone on its line: the keys replace it.
+        indent = len(before)
+        line = before + after.lstrip(" ") if after.strip() else ""
+    elif parent:
+        # `aws: {}` or `- {}`: the keys go under that line, deeper than the key or dash.
+        key, outer = on_path[-1][0], on_path[-2][1]
+        indent = (key or outer).start_mark.column + 2
+        line = before.rstrip(" ") + after
+    else:
+        return None
+    return text[:line_start] + line + text[line_end:], line_start + len(line), indent
+
+
+def after_last_line(text: str, node: yaml.Node) -> int:
     """Offset of the line after node's last value, where a new sibling key goes.
 
     Descends to the last scalar or flow collection, since a block collection's own
@@ -494,14 +592,13 @@ def _yaml_key(name: str) -> str:
     return json.dumps(name, ensure_ascii=False)
 
 
-def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> tuple[str, str]:
-    path = parse_key_path(key)
-    shown = shown_path(path)
-    # YAML errors quote the offending line, which is vault plaintext. Constructors
-    # also raise plain ValueError (a "2023-02-30" date names its digits), so catch
-    # every Exception here and in the round-trip load below, and drop the detail.
+def compose_vault_text(text: str) -> yaml.Node | None:
+    """The one YAML document in a vault's plaintext, or None when it is empty.
+
+    YAML errors quote the offending line, which is vault plaintext, so their
+    detail is dropped.
+    """
     try:
-        old = _load(text)
         root = yaml.compose(text, Loader=_SetLoader)
         # "---" alone (a fresh vault) composes to an empty null scalar, not None;
         # treat it like an empty document. A literal "null" has a value and still refuses.
@@ -522,21 +619,43 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
                 "(edit it with ansible-vault edit)"
             ) from None
         raise PilferError("vault plaintext is not a single valid YAML document") from None
+    return root
+
+
+def _edit_plaintext(
+    text: str, key: str, value: str, *, create: bool = True, replace: bool = True
+) -> tuple[str, str]:
+    path = parse_key_path(key)
+    shown = shown_path(path)
+    root = compose_vault_text(text)
+    # Constructors raise plain ValueError too (a "2023-02-30" date names its digits), so
+    # catch every Exception here and in the round-trip load below, and drop the detail.
+    try:
+        old = _load(text)
+    except Exception:
+        raise PilferError("vault plaintext is not a single valid YAML document") from None
     if old is None:
         old = {}
     if not isinstance(old, dict) or not isinstance(root, yaml.MappingNode | None):
         raise PilferError("vault plaintext is not a YAML mapping")
 
-    depth, container, node, loaded_path = _locate(root, path)
+    depth, container, node, loaded_path = locate_node(root, path)
+    if node is not None and not replace:
+        # Before the refusals below: a mapping, or a value under an anchor, exists too.
+        raise PilferError(
+            f"{shown} already exists; to replace its value run: pilfer update --file FILE KEY",
+            code="key_exists",
+        )
     # The names a create adds below the deepest mapping that exists. A list index
     # among them refuses below, as a list cannot be created.
     new_names = [segment for segment in path[depth:] if isinstance(segment, str)]
     # A shared node (an anchor used by an alias or a << merge elsewhere) cannot be
     # edited in place, and a key a << merge supplies is not in the mapping's own pairs.
-    if _shared_on_path(root, path[: depth + 1] if node is None else path) or (
-        node is None and _has_merge_key(container)
+    if shared_on_path(root, path[: depth + 1] if node is None else path) or (
+        node is None and has_merge_key(container)
     ):
-        raise PilferError(_SHARED_MESSAGE.format(shown=shown))
+        raise PilferError(SHARED_MESSAGE.format(shown=shown))
+    opened = None
     if node is None:
         if not create:
             raise PilferError(f"{shown} does not exist")
@@ -547,9 +666,11 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
             )
         if not depth:
             _check_new_top_name(new_names[0])
-        if depth and container.flow_style:
+        opened = _open_empty_braces(text, root, path[:depth], container)
+        if container is not None and container.flow_style and opened is None:
+            where = shown_path(path[:depth]) if depth else "the document"
             raise PilferError(
-                f"refusing to add to {shown_path(path[:depth])}: it is a flow mapping; "
+                f"refusing to add to {where}: it is a flow mapping; "
                 "edit it in a pilfer open session"
             )
 
@@ -601,19 +722,21 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
     else:
         # A missing name goes after the mapping's last line, indented like its keys;
         # missing parents above it are created as nested mappings. At the top level
-        # that is the end of the file.
-        if depth:
+        # that is the end of the file. Match the file's line endings, so a CRLF vault
+        # does not end up mixed.
+        newline = "\r\n" if "\r\n" in text else "\n"
+        if opened:
+            text, position, indent = opened
+        elif depth:
             indent = container.value[0][0].start_mark.column
-            position = _after_last_line(text, container)
+            position = after_last_line(text, container)
         else:
             indent = 0
             position = len(text)
         names = new_names
         lines = [" " * (indent + 2 * i) + f"{_yaml_key(name)}:" for i, name in enumerate(names)]
         lines[-1] += f" {rendered}"
-        # Match the file's line endings, so a CRLF vault does not end up mixed.
-        newline = "\r\n" if "\r\n" in text else "\n"
-        separator = newline if position and text[position - 1] != "\n" else ""
+        separator = newline if position and text[position - 1] not in "\n\ufeff" else ""
         new_text = (
             f"{text[:position]}{separator}" + newline.join(lines) + f"{newline}{text[position:]}"
         )
@@ -660,7 +783,7 @@ def update_inline_value(
     try:
         return _update_inline(path, keypath, value, vault, check_only)
     except OSError as exc:
-        raise PilferError(_os_error_detail(exc, path)) from None
+        raise PilferError(os_error_detail(exc, path)) from None
 
 
 def _check_value(key: str, value: str) -> None:
@@ -672,7 +795,7 @@ def _check_value(key: str, value: str) -> None:
         raise PilferError(f"refusing a value for {_clip(key)} that contains NUL")
 
 
-def _inline_span(path: Path, original: bytes, keypath: list):
+def inline_span(path: Path, original: bytes, keypath: list):
     """The `key: !vault |` span for keypath in an inline-vault file's bytes.
 
     Shared by update (to rewrite it) and get (to read it). Refuses a key that is
@@ -698,8 +821,8 @@ def _inline_span(path: Path, original: bytes, keypath: list):
         )
     # Same refusal as the whole-file path: a value under a shared anchor (&db
     # reused by *db or a << merge) cannot be rewritten in place.
-    if any(_shared_on_path(document, keypath) for document in documents):
-        raise PilferError(_SHARED_MESSAGE.format(shown=shown))
+    if any(shared_on_path(document, keypath) for document in documents):
+        raise PilferError(SHARED_MESSAGE.format(shown=shown))
     offset = len(text[: hits[0].value_node.start_mark.index].encode("utf-8"))
     spans = [s for s in find_inline_vault_spans(original) if s.start <= offset < s.end]
     if len(spans) != 1:
@@ -711,8 +834,8 @@ def _inline_span(path: Path, original: bytes, keypath: list):
 @locked_by_path
 def _update_inline(path: Path, keypath: list, value: str, vault: VaultLib, check_only: bool) -> str:
     shown = shown_path(keypath)
-    original = _read_unopened(path)
-    span = _inline_span(path, original, keypath)
+    original = read_unopened(path)
+    span = inline_span(path, original, keypath)
     try:
         current = vault.decrypt(span.ciphertext)
     except Exception:
@@ -741,7 +864,7 @@ def _update_inline(path: Path, keypath: list, value: str, vault: VaultLib, check
 
 
 def warn_value_on_argv(args) -> None:
-    """Warn on stderr when VALUE came from the command line (set and update)."""
+    """Warn on stderr when VALUE came from the command line (set, create and update)."""
     if getattr(args, "value", None) is not None:
         print(
             "pilfer: warning: VALUE on the command line is visible in ps and shell "
@@ -751,7 +874,7 @@ def warn_value_on_argv(args) -> None:
 
 
 def read_value(key: str) -> str:
-    """Read a value for `pilfer set` and `pilfer update` without putting it on the command line.
+    """Read a value for `pilfer set`, `create` and `update` without putting it on the command line.
 
     A terminal gets a no-echo prompt. Piped or redirected input is read whole and
     one trailing line ending is dropped, so `echo "$TOKEN" | pilfer set ...` stores
@@ -839,14 +962,14 @@ def read_whole_file_value(path: str | os.PathLike, key: str, vault: VaultLib) ->
             raise PilferError("vault plaintext is not a single valid YAML document") from None
         if not isinstance(root, yaml.MappingNode | None):
             raise PilferError("vault plaintext is not a YAML mapping")
-        _, _, node, _ = _locate(root, keypath)
+        _, _, node, _ = locate_node(root, keypath)
         if node is None:
             raise PilferError(f"{shown} does not exist")
-        if _shared_on_path(root, keypath):
-            raise PilferError(_SHARED_MESSAGE.format(shown=shown))
+        if shared_on_path(root, keypath):
+            raise PilferError(SHARED_MESSAGE.format(shown=shown))
         return _scalar_text(node, shown)
     except OSError as exc:
-        raise PilferError(_os_error_detail(exc, path)) from None
+        raise PilferError(os_error_detail(exc, path)) from None
 
 
 def read_inline_value(path: str | os.PathLike, key: str, vault: VaultLib) -> bytes:
@@ -854,7 +977,7 @@ def read_inline_value(path: str | os.PathLike, key: str, vault: VaultLib) -> byt
     path = Path(path)
     keypath = parse_key_path(key)
     try:
-        span = _inline_span(path, _read_unopened(path), keypath)
+        span = inline_span(path, read_unopened(path), keypath)
         try:
             return vault.decrypt(span.ciphertext)
         except Exception:
@@ -862,4 +985,4 @@ def read_inline_value(path: str | os.PathLike, key: str, vault: VaultLib) -> byt
                 f"could not decrypt {shown_path(keypath)} in {path} with this vault password"
             ) from None
     except OSError as exc:
-        raise PilferError(_os_error_detail(exc, path)) from None
+        raise PilferError(os_error_detail(exc, path)) from None

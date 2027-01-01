@@ -24,8 +24,8 @@ jobs:
       fail-fast: false  # Continue testing other versions if one fails
       matrix:
         # The 3.12 row installs exactly the floors pyproject.toml promises
-        # (core 2.21 needs Python 3.12): ansible-core 2.21.0, keyring 25.0.0 and
-        # shtab 1.7.0.
+        # (core 2.21 needs Python 3.12): ansible-core 2.21.0, keyring 25.0.0,
+        # PyYAML 6.0.1 and shtab 1.7.0.
         # The other rows take the newest keyring; 3.14 and 3.15 get whatever
         # core pip picks.
         # The macOS row: pilfer refuses symlinks and macOS puts its temp
@@ -36,6 +36,7 @@ jobs:
           - python-version: "3.12"
             ansible-core: "==2.21.0"
             keyring: "==25.0.0"
+            pyyaml: "==6.0.1"
             shtab: "==1.7.0"
           - python-version: "3.13"
             ansible-core: "==2.22.*"
@@ -77,6 +78,7 @@ jobs:
         pip install -e '.[keyring]'     # Install pilfer in development mode
         # After the extra, so the pin wins over the newest keyring it pulled in.
         pip install "keyring${{ matrix.keyring }}"
+        pip install "PyYAML${{ matrix.pyyaml }}"
         pip install "shtab${{ matrix.shtab }}"
         ansible --version
         

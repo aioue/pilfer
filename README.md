@@ -63,7 +63,7 @@ vault_password_file = ~/.ansible-vault/.vault-file
 - **Clean diffs:** only modified files are re-encrypted
 - **Re-keying:** re-encrypts all your vaults with a new password after a leak
 - **Native Ansible:** uses Ansible's own code for operations - no surprises
-- **Better than native:** `pilfer set` inserts a key's secret into a vault file in one command
+- **Better than native:** `pilfer create` inserts a key's secret into a vault file in one command
 - **Keyring client:** keep the vault password in the macOS Keychain or Linux Secret Service
 - **Extensible:** works with any client script, e.g. `age` with a YubiKey or Secure Enclave plugin
 
@@ -76,15 +76,17 @@ vault_password_file = ~/.ansible-vault/.vault-file
 | `status` | Show whether a session is open and which files hold plaintext | `pilfer status` |
 | `find-keys` | List which vault files hold a key; never prints values | `pilfer find-keys '*token*'` |
 | `get` | Print one value, for piping into a command | `pilfer get db_password \| psql ...` |
-| `set` | Add or replace one key in a closed vault file | `pilfer set secrets.yml db_password` |
+| `create` | Add a key to a closed vault file; refuses one that exists | `pilfer create secrets.yml db_password` |
 | `update` | Replace an existing key in whichever file holds it | `pilfer update db_password` |
+| `delete` | Delete an existing key and its value from whichever file holds it | `pilfer delete db_password` |
+| `set` | Add a key or replace its value, for scripts that repeat | `pilfer set secrets.yml db_password` |
 | `rekey` | Change the vault password across the tree | `pilfer rekey --dry-run --new-vault-id prompt` |
 | `completion` | Print a bash or zsh completion script | `pilfer completion zsh > ~/.zfunc/_pilfer` |
 | `agent-guide` | Print a `SKILL.md` for AI coding agents | `pilfer agent-guide` |
 
 Run `pilfer COMMAND --help` for options, examples and exit statuses. [docs/commands.md](https://github.com/aioue/pilfer/blob/master/docs/commands.md) covers output formats, JSON shapes and the reasoning behind the commands.
 
-Each command exits with a fixed status for its common failures (no password 3, session open 4, key not found 5, key in several files 6), and with `--json` a failure prints one JSON line with a `code`. See [Exit status and JSON errors](https://github.com/aioue/pilfer/blob/master/docs/commands.md#exit-status-and-json-errors).
+Each command exits with a fixed status for its common failures (no password 3, session open 4, key not found 5, key in several files 6, key exists 8), and with `--json` a failure prints one JSON line with a `code`. See [Exit status and JSON errors](https://github.com/aioue/pilfer/blob/master/docs/commands.md#exit-status-and-json-errors).
 
 ## Inline values
 
@@ -165,7 +167,7 @@ If `close` refuses, fix what it reports and run `pilfer close` again. If the ses
 
 ## For AI agents
 
-`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find and change secrets with `find-keys`, `update` and `set` without printing values. Install it where your agent reads skills:
+`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find, change and delete secrets with `find-keys`, `create`, `update`, `set` and `delete` without printing values. Install it where your agent reads skills:
 
 ```bash
 mkdir -p ~/.agents/skills/pilfer && pilfer agent-guide > ~/.agents/skills/pilfer/SKILL.md
