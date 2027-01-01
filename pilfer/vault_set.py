@@ -35,8 +35,10 @@ import copy
 import getpass
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -219,6 +221,40 @@ def _set_keys(
     """The edit itself. No sidecar recheck before the write is needed: this holds
     vault_file_lock from its first read, and open writes its sidecar under it.
     """
+    source = _read_vault_text(path, vault_password_file)
+    text = source.text
+    actions = {}
+    edited = text
+    for key, value in values.items():
+        edited, actions[key] = _edit_plaintext(edited, key, value, create=create)
+    if edited == text:
+        if check_only:
+            # A no-op edit used to return before the temp write, so a placeholder
+            # that already matched the stored value reported success on a
+            # read-only directory.
+            publish_vault(
+                path, source.original, expected=source.original, action="set", publish=False
+            )
+        return actions
+    _publish_text(path, source, edited, action="set", check_only=check_only)
+    return actions
+
+
+@dataclass
+class _VaultText:
+    """A closed whole-file vault as read: its bytes, its text and what decrypted it."""
+
+    original: bytes
+    normalized: bytes
+    vault: VaultLib
+    text: str
+
+
+def _read_vault_text(path: Path, vault_password_file) -> _VaultText:
+    """Read and decrypt a closed vault in memory. Shared by set and delete.
+
+    The caller holds vault_file_lock from here to _publish_text.
+    """
     original = _read_closed_vault(path)
     normalized = normalize_whole_file_vault(original)
     # Before the password loads: a label that cannot be written back is refused as such.
@@ -229,28 +265,21 @@ def _set_keys(
         vault = load_vault(vault_password_file)
     try:
         # Decrypt the bytes just read, not the path, so the compare-before-replace
-        # below is against exactly the ciphertext this edit is based on.
+        # in _publish_text is against exactly the ciphertext this edit is based on.
         text = vault.decrypt(normalized).decode("utf-8")
     except UnicodeDecodeError:
         raise PilferError(f"{path} did not decrypt to UTF-8") from None
     except Exception:
         raise PilferError(f"could not decrypt {path} with this vault password") from None
+    return _VaultText(original, normalized, vault, text)
 
-    actions = {}
-    edited = text
-    for key, value in values.items():
-        edited, actions[key] = _edit_plaintext(edited, key, value, create=create)
-    if edited == text:
-        if check_only:
-            # A no-op edit used to return before the temp write, so a placeholder
-            # that already matched the stored value reported success on a
-            # read-only directory.
-            publish_vault(path, original, expected=original, action="set", publish=False)
-        return actions
 
-    plaintext = edited.encode("utf-8")
+def _publish_text(
+    path: Path, source: _VaultText, edited: str, *, action: str, check_only: bool
+) -> None:
+    """Encrypt edited as source was encrypted and replace the vault, unless check_only."""
     try:
-        ciphertext = encrypt_like(vault, plaintext, normalized)
+        ciphertext = encrypt_like(source.vault, edited.encode("utf-8"), source.normalized)
     except RoundTripError:
         raise PilferError(f"encryption did not round-trip; {path} unchanged") from None
     except Exception as exc:
@@ -259,8 +288,7 @@ def _set_keys(
         raise PilferError(f"could not encrypt {path} ({type(exc).__name__}); unchanged") from None
     # encrypt_like already proved the ciphertext decrypts to plaintext with the
     # secret it was made with (RoundTripError above), so no second decrypt here.
-    publish_vault(path, ciphertext, expected=original, action="set", publish=not check_only)
-    return actions
+    publish_vault(path, ciphertext, expected=source.original, action=action, publish=not check_only)
 
 
 def _read_unopened(path: Path) -> bytes:
@@ -466,6 +494,63 @@ def _shared_on_path(root, path: list):
     return False
 
 
+def _nodes_on_path(root, path: list):
+    """Yield (key node or None, value node) for each segment of a path that exists."""
+    node = root
+    for segment in path:
+        if isinstance(segment, int):
+            key, node = None, node.value[segment]
+        else:
+            key, node = next(
+                pair
+                for pair in node.value
+                if isinstance(pair[0], yaml.ScalarNode) and pair[0].value == segment
+            )
+        yield key, node
+
+
+_EMPTY_BRACES_RE = re.compile(r"\{ *\}")
+
+
+def _is_empty_braces(text: str, root, parent: list, container) -> bool:
+    """True for a mapping written `{}` in block context, which is what delete leaves."""
+    if container is None or not container.flow_style or container.value:
+        return False
+    outer = [root, *(node for _, node in _nodes_on_path(root, parent))][:-1]
+    end = container.end_mark.index
+    return not any(node.flow_style for node in outer) and bool(
+        _EMPTY_BRACES_RE.fullmatch(text, _brace_start(text, container), end)
+    )
+
+
+def _brace_start(text: str, container) -> int:
+    """Offset of an empty mapping's `{`. Its start mark is at an anchor or tag, if it has one."""
+    return text.rfind("{", container.start_mark.index, container.end_mark.index)
+
+
+def _without_braces(text: str, root, parent: list, container) -> tuple[str, int, int]:
+    """(text, offset, indent) for block keys that take the place of a container's `{}`.
+
+    A comment on the line of the braces stays there.
+    """
+    start, end = _brace_start(text, container), container.end_mark.index
+    line_start = text.rfind("\n", 0, start) + 1
+    newline = text.find("\n", end)
+    line_end = len(text) if newline < 0 else newline + 1
+    before, after = text[line_start:start], text[end:line_end]
+    if before.strip(" "):
+        # `aws: {}` or `- {}`: the keys go under that line.
+        *_, (key, _) = _nodes_on_path(root, parent)
+        outer = [root, *(node for _, node in _nodes_on_path(root, parent))][-2]
+        indent = (key or outer).start_mark.column + 2
+        line = before.rstrip(" ") + after
+    else:
+        # `{}` alone on its line: the keys replace it.
+        indent = len(before)
+        line = before + after.lstrip(" ") if after.strip() else ""
+    return text[:line_start] + line + text[line_end:], line_start + len(line), indent
+
+
 def _after_last_line(text: str, node: yaml.Node) -> int:
     """Offset of the line after node's last value, where a new sibling key goes.
 
@@ -494,14 +579,13 @@ def _yaml_key(name: str) -> str:
     return json.dumps(name, ensure_ascii=False)
 
 
-def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> tuple[str, str]:
-    path = parse_key_path(key)
-    shown = shown_path(path)
-    # YAML errors quote the offending line, which is vault plaintext. Constructors
-    # also raise plain ValueError (a "2023-02-30" date names its digits), so catch
-    # every Exception here and in the round-trip load below, and drop the detail.
+def _compose_vault_text(text: str) -> yaml.Node | None:
+    """The one YAML document in a vault's plaintext, or None when it is empty.
+
+    YAML errors quote the offending line, which is vault plaintext, so their
+    detail is dropped.
+    """
     try:
-        old = _load(text)
         root = yaml.compose(text, Loader=_SetLoader)
         # "---" alone (a fresh vault) composes to an empty null scalar, not None;
         # treat it like an empty document. A literal "null" has a value and still refuses.
@@ -522,6 +606,19 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
                 "(edit it with ansible-vault edit)"
             ) from None
         raise PilferError("vault plaintext is not a single valid YAML document") from None
+    return root
+
+
+def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> tuple[str, str]:
+    path = parse_key_path(key)
+    shown = shown_path(path)
+    root = _compose_vault_text(text)
+    # Constructors raise plain ValueError too (a "2023-02-30" date names its digits), so
+    # catch every Exception here and in the round-trip load below, and drop the detail.
+    try:
+        old = _load(text)
+    except Exception:
+        raise PilferError("vault plaintext is not a single valid YAML document") from None
     if old is None:
         old = {}
     if not isinstance(old, dict) or not isinstance(root, yaml.MappingNode | None):
@@ -537,6 +634,7 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         node is None and _has_merge_key(container)
     ):
         raise PilferError(_SHARED_MESSAGE.format(shown=shown))
+    braces = False
     if node is None:
         if not create:
             raise PilferError(f"{shown} does not exist")
@@ -547,7 +645,8 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
             )
         if not depth:
             _check_new_top_name(new_names[0])
-        if depth and container.flow_style:
+        braces = _is_empty_braces(text, root, path[:depth], container)
+        if depth and container.flow_style and not braces:
             raise PilferError(
                 f"refusing to add to {shown_path(path[:depth])}: it is a flow mapping; "
                 "edit it in a pilfer open session"
@@ -601,8 +700,12 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
     else:
         # A missing name goes after the mapping's last line, indented like its keys;
         # missing parents above it are created as nested mappings. At the top level
-        # that is the end of the file.
-        if depth:
+        # that is the end of the file. Match the file's line endings, so a CRLF vault
+        # does not end up mixed.
+        newline = "\r\n" if "\r\n" in text else "\n"
+        if braces:
+            text, position, indent = _without_braces(text, root, path[:depth], container)
+        elif depth:
             indent = container.value[0][0].start_mark.column
             position = _after_last_line(text, container)
         else:
@@ -611,8 +714,6 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         names = new_names
         lines = [" " * (indent + 2 * i) + f"{_yaml_key(name)}:" for i, name in enumerate(names)]
         lines[-1] += f" {rendered}"
-        # Match the file's line endings, so a CRLF vault does not end up mixed.
-        newline = "\r\n" if "\r\n" in text else "\n"
         separator = newline if position and text[position - 1] != "\n" else ""
         new_text = (
             f"{text[:position]}{separator}" + newline.join(lines) + f"{newline}{text[position:]}"

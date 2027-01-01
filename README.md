@@ -78,6 +78,7 @@ vault_password_file = ~/.ansible-vault/.vault-file
 | `get` | Print one value, for piping into a command | `pilfer get db_password \| psql ...` |
 | `set` | Add or replace one key in a closed vault file | `pilfer set secrets.yml db_password` |
 | `update` | Replace an existing key in whichever file holds it | `pilfer update db_password` |
+| `delete` | Delete an existing key and its value from whichever file holds it | `pilfer delete db_password` |
 | `rekey` | Change the vault password across the tree | `pilfer rekey --dry-run --new-vault-id prompt` |
 | `completion` | Print a bash or zsh completion script | `pilfer completion zsh > ~/.zfunc/_pilfer` |
 | `agent-guide` | Print a `SKILL.md` for AI coding agents | `pilfer agent-guide` |
@@ -165,7 +166,7 @@ If `close` refuses, fix what it reports and run `pilfer close` again. If the ses
 
 ## For AI agents
 
-`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find and change secrets with `find-keys`, `update` and `set` without printing values. Install it where your agent reads skills:
+`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find, change and delete secrets with `find-keys`, `update`, `set` and `delete` without printing values. Install it where your agent reads skills:
 
 ```bash
 mkdir -p ~/.agents/skills/pilfer && pilfer agent-guide > ~/.agents/skills/pilfer/SKILL.md

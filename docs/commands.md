@@ -78,12 +78,12 @@ t.yml: api_token
 - Each `--json` line has `file`; `key`, the last name; `path`, the names and list indexes from the file root; `kind`, `file` or `inline`; `open`, true when read from an open session; and `vault_id`, `default` for a file with no label.
 - A vault file it cannot read or decrypt is named on stderr and gives exit status 2, even when other files matched. Exit status 141 means its output pipe closed early, as with `| head`. See [Unreadable files](#unreadable-files).
 - Text output escapes characters Python treats as non-printable (`\x1b`, U+202E). `--json` uses standard JSON escapes.
-- A file left open by a session in another directory is read from its plaintext and tagged `(open)` too. `get` and `update` refuse it as open.
+- A file left open by a session in another directory is read from its plaintext and tagged `(open)` too. `get`, `update` and `delete` refuse it as open.
 - Keys whose value is an inline `!vault` value are skipped unless you pass `--include-encrypted-vars`; they are tagged `(inline)`.
 
 A whole-file vault hides its key names from `grep`. `find-keys` decrypts each file in memory, so it shows those names to anyone who has the password. Pilfer has no value search, because that would let you guess a secret. `pilfer get` reads one value by its exact key name.
 
-`find-keys` can print a path that starts with `[N]` for a file whose top level is a list. `set` and `update` refuse those; edit the file in a `pilfer open` session.
+`find-keys` can print a path that starts with `[N]` for a file whose top level is a list. `set`, `update` and `delete` refuse those; edit the file in a `pilfer open` session.
 
 ## get
 
@@ -105,7 +105,7 @@ A whole-file vault hides its key names from `grep`. `find-keys` decrypts each fi
 
 `pilfer set FILE KEY` adds or replaces a key in a whole-file vault without opening a session.
 
-- Pilfer creates missing mappings along the path. It refuses a path whose parent is not a mapping, or whose list index is out of range.
+- Pilfer creates missing mappings along the path. It refuses a path whose parent is not a mapping, or whose list index is out of range. It adds to an empty `{}`, but to no other flow mapping.
 - The value stays in memory and is saved as a string, even if it looks like a YAML boolean or number.
 - Replacing an existing scalar preserves any inline comment on its line.
 - `!unsafe "0123"`, `!unsafe "yes"` and `!unsafe` dates are stored as plain quoted strings, because Ansible would otherwise retype them.
@@ -128,6 +128,20 @@ set_keys(path, {key: value}, password_file)
 - Failures and refusals raise `PilferError`. This includes an unreadable password file when no other source loads, a failing password script and failed encryption.
 
 To check whether an update can be made before an action you cannot undo, such as minting a token, call `set_keys` with a placeholder value and `check_only=True`. This performs the edit and encryption and writes a temporary ciphertext file beside the vault, but skips the final rename. It can therefore catch problems such as a read-only directory or a full disk.
+
+## delete
+
+`pilfer delete KEY` removes an existing key and its value from whichever vault file holds it. It finds the key as `update` does, with the same `--file` and `--include-encrypted-vars`.
+
+- It does not ask first. `--dry-run` prints `would delete KEY in FILE` and writes nothing. Only git, or another backup, can bring a deleted value back.
+- It deletes single values, multi-line ones included. It refuses a mapping or a list, so a short path cannot remove every secret under it, and a list item (`users[0]`), because the items after it would be renumbered.
+- It refuses a key in a flow mapping (`{a: 1}`), and a key path that touches a YAML anchor, alias or `<<` merge. Edit those in a `pilfer open` session.
+- A comment on the value's last line goes with it. Comment lines above the key stay, because they may describe more than that key, and `delete` says how many there are. It does not print them: in a vault they are secret too.
+- The last key of a mapping leaves `{}` (`aws: {}`, or `{}` for the whole file), so a play that reads the mapping does not find null there. `pilfer set` can add keys to it again.
+- Before writing, pilfer checks that the rest of the file reads back unchanged, and refuses if it does not.
+- An inline `!vault` value is removed without being decrypted, so that needs no vault password unless the tree also holds whole-file vaults to search.
+
+From Python, `pilfer.vault_delete.delete_key(path, key, password_file)` deletes a key from a whole-file vault, with the same arguments and errors as [`set_keys`](#set-values-from-python).
 
 ## Preview a change, and unchanged values
 
@@ -153,7 +167,7 @@ Pilfer reads every file in the tree to find vaults. A file that cannot be opened
 - `rekey` refuses to start if any file is unreadable, whatever its name, and lists up to five.
 - `open` warns about up to five, then gives a count. If it found no readable vault, it exits 1 with `No readable vault files found`.
 - `find-keys` treats a `.yml`, `.yaml` or `.json` file, or one with no extension, as a possible vault, dotfiles with those extensions included. It names an unreadable one and exits 2. Other files, such as `.env`, only warn.
-- `update` and `get` refuse when a file they could not read or decrypt might hold the key. When the key was found in one readable file, the refusal names that file and the command that uses it:
+- `update`, `delete` and `get` refuse when a file they could not read or decrypt might hold the key. When the key was found in one readable file, the refusal names that file and the command that uses it:
 
   ```
   Error: db_password is in group_vars/all/vault.yml, but may also be in 1 file(s) that could not be read:
@@ -175,10 +189,10 @@ The commands that read or change values exit with a fixed status for each common
 | 0 | | Done | all |
 | 1 | `error` | Any other failure or refusal | all |
 | 2 | `usage` | Bad command line | all |
-| 3 | `no_password` | No vault password could be loaded: no source, a prompt with no terminal, a password file or script that failed | `open`, `close`, `rekey`, `get`, `set`, `update` |
-| 4 | `session_open` | A pilfer session is open: the file is open (`get`, `set`, `update`), or one is already open (`open`, `rekey`) | `open`, `rekey`, `get`, `set`, `update` |
-| 5 | `key_not_found` | The key is in no vault file, or only as an inline value without `--include-encrypted-vars` | `get`, `update` |
-| 6 | `ambiguous_key` | The key is in several files; pass `--file` | `get`, `update` |
+| 3 | `no_password` | No vault password could be loaded: no source, a prompt with no terminal, a password file or script that failed | `open`, `close`, `rekey`, `get`, `set`, `update`, `delete` |
+| 4 | `session_open` | A pilfer session is open: the file is open (`get`, `set`, `update`, `delete`), or one is already open (`open`, `rekey`) | `open`, `rekey`, `get`, `set`, `update`, `delete` |
+| 5 | `key_not_found` | The key is in no vault file, or only as an inline value without `--include-encrypted-vars` | `get`, `update`, `delete` |
+| 6 | `ambiguous_key` | The key is in several files; pass `--file` | `get`, `update`, `delete` |
 | 7 | `no_session` | `close` found no session in this directory | `close` |
 | 130 | `interrupted` | Ctrl-c | all |
 | 141 | | The output pipe closed early | `find-keys`, `get` |
@@ -187,7 +201,7 @@ A key that is not found while some file could not be read exits 1, not 5: that f
 
 `find-keys` and `status` keep their older contract: 2 for any error, and `find-keys` exits 1 when nothing matched. Their `--json` error line carries the code.
 
-With `--json` (`status`, `find-keys`, `set`, `update`), a failure prints one JSON line on stdout instead of the `Error:` message:
+With `--json` (`status`, `find-keys`, `set`, `update`, `delete`), a failure prints one JSON line on stdout instead of the `Error:` message:
 
 ```json
 {"error": "db_password is in 2 files; pass --file FILE to choose one:\n  a.yml\n  b.yml", "code": "ambiguous_key", "files": ["a.yml", "b.yml"]}
@@ -199,6 +213,8 @@ With `--json` (`status`, `find-keys`, `set`, `update`), a failure prints one JSO
 - `get` has no `--json`: its stdout is the value, and an error there would be fed to the command reading the pipe. Use its exit status, and `pilfer find-keys --json KEY` to list the files that hold a key.
 
 `set --json` and `update --json` print one object on success: `{"file": "secrets.yml", "key": "db_password", "action": "updated", "dry_run": false, "value_checked": true}`. `action` is `added`, `updated` or `unchanged`, for a dry run too; `dry_run` true means nothing was written. `value_checked` is false for a dry run that read no value.
+
+`delete --json` prints `{"file": "secrets.yml", "key": "db_password", "action": "deleted", "dry_run": false, "comment_lines_above": 0}`. `action` is `deleted` for a dry run too.
 
 ## Shell completion
 
@@ -216,6 +232,6 @@ pilfer completion bash > ~/.local/share/bash-completion/completions/pilfer
 
 ## For AI agents
 
-`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find and change secrets with `find-keys`, `update` and `set`, without printing values. It allows agents to use `get` only to pipe a value into another command's stdin or environment, and to tell the user how to see a value themselves.
+`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find, change and delete secrets with `find-keys`, `update`, `set` and `delete`, without printing values. It allows agents to use `get` only to pipe a value into another command's stdin or environment, and to tell the user how to see a value themselves.
 
 The guide's `paths` frontmatter is read by Claude Code only. It activates the skill once a session works with an Ansible file (`ansible.cfg`, a `.yml` or `.yaml` file, `group_vars/`, `host_vars/`), so the skill is not listed in projects that have none. Other agents ignore the field and list the skill everywhere it is installed.

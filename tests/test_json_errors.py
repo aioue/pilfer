@@ -242,7 +242,7 @@ class TestExitStatusContract(unittest.TestCase):
     def test_codes_are_documented_in_help(self) -> None:
         parser = _build_argument_parser()
         commands = parser._subparsers._group_actions[0].choices  # type: ignore[union-attr]
-        for name in ("status", "find-keys", "set", "update"):
+        for name in ("status", "find-keys", "set", "update", "delete"):
             text = " ".join(commands[name].format_help().split())
             with self.subTest(command=name):
                 for code in EXIT_STATUS:
@@ -251,7 +251,17 @@ class TestExitStatusContract(unittest.TestCase):
     def test_every_command_documents_its_exit_status(self) -> None:
         parser = _build_argument_parser()
         commands = parser._subparsers._group_actions[0].choices  # type: ignore[union-attr]
-        for name in ("open", "close", "status", "find-keys", "get", "set", "update", "rekey"):
+        for name in (
+            "open",
+            "close",
+            "status",
+            "find-keys",
+            "get",
+            "set",
+            "update",
+            "delete",
+            "rekey",
+        ):
             with self.subTest(command=name):
                 self.assertIn("Exit status:", commands[name].format_help())
 

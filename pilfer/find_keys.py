@@ -1,6 +1,6 @@
 # Copyright: (c) 2026, Tom Paine <github@aioue.net>
 # GNU General Public License v3.0+ (see PILFER_LICENSE.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
-"""pilfer find-keys, get and update: find vault keys by name, read one, change one.
+"""pilfer find-keys, get, update and delete: find vault keys by name, read, change or drop one.
 
 find-keys reads key names, never values. Whole-file vaults are decrypted in
 memory (a vault hides its key names too, so this reveals them) and the YAML is
@@ -60,6 +60,7 @@ from pilfer.session import (
     refuse_planted_session_links,
     session_is_open,
 )
+from pilfer.vault_delete import check_deletable_path, delete_inline_value, delete_key
 from pilfer.vault_secrets import (
     load_vault,
     require_terminal_if_prompting,
@@ -427,13 +428,12 @@ def run_find_keys(args) -> int:
 
 
 def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
-    """The one file and key that update or get acts on, or a PilferError saying why not.
+    """The one file and key that update, delete or get acts on, or a PilferError saying why not.
 
     The lookup is shared so that `get` reads exactly what `update` would change:
-    same tree search, --file, --include-encrypted-vars and refusals. verb ("update"
-    or "read") only words the advice in the messages. Reads key names, never values.
+    same tree search, --file, --include-encrypted-vars and refusals. verb ("update",
+    "delete" or "read") only words the advice in the messages. Reads key names, never values.
     """
-    updating = verb == "update"
     shown = shown_path(keypath)
     if args.file and not is_regular_file(args.file):
         problem = "is not a regular file" if os.path.lexists(args.file) else "does not exist"
@@ -453,7 +453,7 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
         # The failure was reported above; "not found" would be untrue.
         raise PilferError(
             f"{args.file} could not be read (see above)"
-            + ("; nothing was changed" if updating else ""),
+            + ("; nothing was changed" if verb != "read" else ""),
             files=[_shown(name) for name in failed],
         )
     if not targets:
@@ -469,8 +469,8 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
             note = f"; it may be in one of {len(failed)} file(s) that could not be read"
             if not args.file:
                 note += f"; pass --file FILE to {verb} one you know holds it"
-        elif not updating or any(isinstance(segment, int) for segment in keypath):
-            # get has nothing to create; set cannot create a list item, so there is
+        elif verb != "update" or any(isinstance(segment, int) for segment in keypath):
+            # get and delete have nothing to create; set cannot create a list item, so there is
             # nothing to suggest.
             note = ""
         else:
@@ -493,7 +493,7 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
             files=[_shown(hit.file) for hit in targets],
         )
     if failed and not args.file:
-        # The key may be in a file we could not read too; updating only the
+        # The key may be in a file we could not read too; changing only the
         # readable copy would leave a stale one behind (and reading it could
         # return the stale value). Still a refusal, but name the copy that was
         # found and the exact command that uses it, so the way out is one paste.
@@ -502,7 +502,7 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
         command = " ".join(
             [
                 "pilfer",
-                "update" if updating else "get",
+                "get" if verb == "read" else verb,
                 *(["--include-encrypted-vars"] if targets[0].kind == "inline" else []),
                 "--file",
                 shlex.quote(safe_text(found)),
@@ -570,6 +570,40 @@ def run_update(args) -> int:
         if args.dry_run and value is None:
             print(DRY_RUN_UNCHECKED)
     warn_unused_sources(secrets, safe_text(_shown(target.file)))
+    return 0
+
+
+def run_delete(args) -> int:
+    """Delete an existing key and its value, found by name exactly as update finds it."""
+    require_terminal_if_prompting(sources_from_args(args))
+    keypath = parse_key_path(args.key)
+    check_deletable_path(keypath)
+    vault = _LazyVault(sources_from_args(args))
+    target = _find_target(args, keypath, vault, "delete")
+    file = _shown(target.file)
+    if target.kind == "file":
+        comments = delete_key(file, args.key, vault.get(), check_only=args.dry_run)
+        warn_unused_sources(vault.get(), safe_text(file))
+    else:
+        # Dropped unread, so it needs no password, and one that was passed is not "unused".
+        comments = delete_inline_value(file, args.key, check_only=args.dry_run)
+    if args.json:
+        record = {
+            "file": file,
+            "key": args.key,
+            "action": "deleted",
+            "dry_run": args.dry_run,
+            "comment_lines_above": comments,
+        }
+        print(json.dumps(record))
+        return 0
+    action = "would delete" if args.dry_run else "deleted"
+    print(f"{action} {safe_text(shown_path(keypath))} in {safe_text(file)}")
+    if comments:
+        # Counted, not quoted: a comment in a vault can hold a secret.
+        print(
+            f"{comments} comment line{'s' * (comments != 1)} directly above the key left in place."
+        )
     return 0
 
 

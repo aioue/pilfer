@@ -139,6 +139,7 @@ Examples:
   pilfer status                         is anything still decrypted?
   pilfer find-keys '*token*'            which vault files hold a key like this
   pilfer set secrets.yml db_password    change one key without opening anything
+  pilfer delete db_password             remove one, from whichever file holds it
   pilfer agent-guide                    usage notes for AI coding agents
 """
 
@@ -239,6 +240,7 @@ set refuses:
   - a new top-level name that is not a YAML identifier or that YAML reads as a
     bool or null
   - a path through a non-mapping, a missing list index, or a flow mapping
+    other than an empty {}
   - a key path that touches a YAML anchor, alias or << merge, and a target
     that is a mapping, list or block scalar (not a single value): use a pilfer
     open session
@@ -316,6 +318,44 @@ Exit status: 0 done (or unchanged), 1 refused or failed, 2 usage error, 3 no
 vault password, 4 the file is open in a pilfer session, 5 key not found, 6 key
 in several files (pass --file). A key that is not found while some file could
 not be read exits 1, since that file may hold it.
+
+With --json a failure prints one line on stdout instead of the error message:
+{"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
+no_password, session_open, key_not_found, ambiguous_key, no_session,
+interrupted. It never holds a value.
+"""
+
+_DELETE_EXAMPLES = """
+Examples:
+  pilfer delete --dry-run db_password       which file changes; writes nothing
+  pilfer delete db_password
+  pilfer delete 'users[0].password'
+  pilfer delete db_password --file inventory/group_vars/prod/secrets.yml
+  pilfer delete --include-encrypted-vars api.token
+"""
+
+_DELETE_NOTES = """
+Delete finds the file that holds KEY as update does, and removes the key, its
+value and a comment on the value's last line. It does not ask first: run
+--dry-run to preview. Only git, or another backup, can bring the value back.
+
+Comment lines above the key stay, and delete says how many there are. When KEY
+is the last one in a mapping, the mapping is left empty as {}; pilfer set can
+add keys to it again.
+
+delete refuses:
+  - a mapping or a list: delete its keys one at a time
+  - a list item (users[0]), which would renumber the items after it
+  - a key in a flow mapping ({a: 1}), and a key path that touches a YAML
+    anchor, alias or << merge: use a pilfer open session
+  - a file open in a pilfer session
+  - when a file it could not read or decrypt might hold the key: pass --file
+    FILE
+
+Exit status: 0 done, 1 refused or failed, 2 usage error, 3 no vault password, 4
+the file is open in a pilfer session, 5 key not found, 6 key in several files
+(pass --file). A key that is not found while some file could not be read exits
+1, since that file may hold it.
 
 With --json a failure prints one line on stdout instead of the error message:
 {"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
@@ -425,7 +465,7 @@ def _hides_unrecognized_set_value(message: str) -> bool:
 
 
 # The commands that take --json.
-_JSON_COMMANDS = frozenset({"status", "find-keys", "set", "update"})
+_JSON_COMMANDS = frozenset({"status", "find-keys", "set", "update", "delete"})
 
 
 def _wants_json(argv: list[str]) -> bool:
@@ -535,7 +575,7 @@ _DEFAULT_PASSWORD_HELP = (
 
 
 def _build_argument_parser(json_errors: bool = False):
-    """Build the pilfer CLI parser (commands: open, close, status, find-keys, get, set, update, rekey, completion, agent-guide).
+    """Build the pilfer CLI parser (commands: open, close, status, find-keys, get, set, update, delete, rekey, completion, agent-guide).
 
     json_errors makes every parser print a usage error as the --json error line.
     """
@@ -759,6 +799,39 @@ def _build_argument_parser(json_errors: bool = False):
     _add_json_result_option(update_parser)
     _add_vault_options(update_parser, _DEFAULT_PASSWORD_HELP)
 
+    delete_parser = command(
+        "delete",
+        "Delete an existing key and its value, wherever it lives",
+        "Delete one key and its value from whichever vault file holds it.",
+        "[OPTIONS] KEY",
+        _DELETE_EXAMPLES,
+        _DELETE_NOTES,
+    )
+    delete_parser.add_argument(
+        "key", metavar="KEY", help="Name or path of the key, such as aws.prod.secret_key"
+    )
+    completion.mark_file(
+        delete_parser.add_argument(
+            "--file", metavar="FILE", help="Only look in this vault file, to pick between several"
+        )
+    )
+    delete_parser.add_argument(
+        "--include-encrypted-vars",
+        action="store_true",
+        help="Also delete inline !vault values",
+    )
+    delete_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run every check and say what would be deleted, writing nothing",
+    )
+    delete_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="One JSON object: file, key, action, dry_run, comment_lines_above",
+    )
+    _add_vault_options(delete_parser, _DEFAULT_PASSWORD_HELP)
+
     get_parser = command(
         "get",
         "Print one value, for piping into a command",
@@ -954,12 +1027,14 @@ def _main(argv=None):
             return completion.run_completion(args, parser)
         if args.action == "agent-guide":
             return _run_agent_guide()
-        if args.action in ("find-keys", "update", "get"):
-            if args.action == "find-keys":
-                return find_keys.run_find_keys(args)
-            if args.action == "get":
-                return find_keys.run_get(args)
+        if args.action == "find-keys":
+            return find_keys.run_find_keys(args)
+        if args.action == "get":
+            return find_keys.run_get(args)
+        if args.action == "update":
             return find_keys.run_update(args)
+        if args.action == "delete":
+            return find_keys.run_delete(args)
         with project_session_lock():
             if args.action == "open":
                 print("🔓 Searching for and decrypting vault files...")
@@ -1019,7 +1094,7 @@ def _main(argv=None):
         # PilferError for refusals, OSError and anything else for the rest.
         # Blank line after per-file ⚠️ blocks; keep a plain Error: summary line.
         # The split is intentional: the mutating commands (open, close, rekey, set,
-        # update) have always printed "Error:", so scripts that match it keep working.
+        # update, delete) have always printed "Error:", so scripts that match it keep working.
         # find-keys and status are newer read-only commands that print "pilfer:" (see
         # _run_status) and use exit 2 for errors, which this path does not.
         # The exit status comes from the failure code (EXIT_STATUS), so a script
