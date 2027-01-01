@@ -194,6 +194,7 @@ Pilfer reads every file in the tree to find vaults. A file that cannot be opened
     pilfer get --file group_vars/all/vault.yml db_password
   ```
 - `find-keys` still lists the matches it found. When there are any, it adds `pilfer: N file(s) could not be read, so matches in them are not listed; to get, update or delete a key listed above, pass --file FILE`.
+- A whole-file vault that decrypts but is not valid YAML has no keys to find. That is normal for a certificate or a config file. When its name ends in `.yml`, `.yaml` or `.json` it is probably broken, so `find-keys`, `update`, `delete` and `get` print a warning that names the file and, where known, the line. The warning does not change the exit status.
 - A whole-file vault whose name has a binary suffix (`.zip`, `.tar.gz`, `.bin`, `.db`, ...) is not rekeyed. `rekey` refuses while one is in the tree, and `find-keys` and `open` warn about it. Use `ansible-vault rekey`, or move it out of the tree.
 - Symlinks are not followed, so `rekey` does not see a vault reached only through a symlink to outside the tree.
 - Directories named `.git`, `.venv`, `venv`, `node_modules`, `__pycache__`, `.vault` and `.ansible` (installed collections and roles) are not read at all, so a vault there is neither found nor unreadable. See [Safety](safety.md#surprising-by-design-behaviours).
