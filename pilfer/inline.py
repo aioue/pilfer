@@ -708,20 +708,8 @@ def _yaml_key_count(content: bytes, var_name: str) -> int:
     return len(pattern.findall(content))
 
 
-def _hash_text_matches(text: str, plain_hash: str) -> bool:
-    """Match plain_hash allowing trailing-newline variance between forms."""
-    candidates = {text, text + "\n"}
-    stripped = text.rstrip("\r\n")
-    candidates.add(stripped)
-    candidates.add(stripped + "\n")
-    for candidate in candidates:
-        if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == plain_hash:
-            return True
-    return False
-
-
 def _hash_variants(text: str) -> set[str]:
-    """The sha256 hex digests _hash_text_matches accepts for text."""
+    """The sha256 hex digests of text, allowing trailing-newline variance between forms."""
     stripped = text.rstrip("\r\n")
     return {
         hashlib.sha256(candidate.encode("utf-8")).hexdigest()

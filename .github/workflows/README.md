@@ -19,7 +19,7 @@ Fast, essential testing on every push and pull request.
 
 Thorough validation for larger changes and pre-release checks.
 
-- Matrix of five rows: Python 3.12 with the floors `pyproject.toml` promises (ansible-core 2.21.0, keyring 25.0.0), 3.13 with ansible-core 2.22, 3.14 and 3.15 with the newest core, and 3.15 on macOS
+- Matrix of five rows: Python 3.12 with the floors `pyproject.toml` promises (ansible-core 2.21.0, keyring 25.0.0, PyYAML 6.0.1, shtab 1.7.0), 3.13 with ansible-core 2.22, 3.14 and 3.15 with the newest core, and 3.15 on macOS
 - The macOS row covers what Linux cannot: the temp directory behind a symlink, `/bin/sh` as bash 3.2 for the pre-commit hook, and the `F_FULLFSYNC` write path
 - Ruff lint (`requirements-dev.txt` pin)
 - Bandit (`-ll`, fails on medium+; SARIF uploaded to Security)
