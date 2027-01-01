@@ -24,6 +24,10 @@ from yaml.constructor import ConstructorError
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+# pilfer imports ansible.cli late, and its first import has side effects: it asks sys.stdin for a
+# file descriptor (a mock has none) and can print a deprecation warning to stderr. Import it here,
+# or a test that mocks stdin or expects an empty stderr passes only after one that did the import.
+import ansible.cli  # noqa: F401
 import ansible.constants as C
 from ansible.constants import DEFAULT_VAULT_ID_MATCH
 from ansible.errors import AnsibleError
