@@ -76,7 +76,7 @@ vault_password_file = ~/.ansible-vault/.vault-file
 | `status` | Show whether a session is open and which files hold plaintext | `pilfer status` |
 | `find-keys` | List which vault files hold a key; never prints values | `pilfer find-keys '*token*'` |
 | `get` | Print one value, for piping into a command | `pilfer get db_password \| psql ...` |
-| `set` | Add or replace one key in a closed vault file | `pilfer set secrets.yml db_password` |
+| `set`, `create` | Add or replace one key in a closed vault file | `pilfer set secrets.yml db_password` |
 | `update` | Replace an existing key in whichever file holds it | `pilfer update db_password` |
 | `delete` | Delete an existing key and its value from whichever file holds it | `pilfer delete db_password` |
 | `rekey` | Change the vault password across the tree | `pilfer rekey --dry-run --new-vault-id prompt` |

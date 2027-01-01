@@ -50,7 +50,7 @@ openssl rand -base64 32 | pilfer set group_vars/all/vault.yml db_password
 ```
 
 - `pilfer update KEY` finds the file that holds KEY and replaces the value.
-- `pilfer set FILE KEY` adds or replaces a key in one whole-file vault. Missing mappings along the path are created.
+- `pilfer set FILE KEY` adds or replaces a key in one whole-file vault. Missing mappings along the path are created. `pilfer create` is the same command under another name: it does not refuse a key that exists.
 - Add `--dry-run` first. It never reads stdin, writes nothing and prints `would update` or `would add`. An agent never passes VALUE, so the dry run checks the file and key path only and prints `The value was not checked: stdin was not read.`
 - Writing the value that is already stored prints `unchanged` and leaves the file alone, so repeating a write is safe.
 - Piped input loses one trailing newline.

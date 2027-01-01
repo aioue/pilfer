@@ -225,6 +225,9 @@ Examples:
 """
 
 _SET_NOTES = """
+'pilfer create' is the same command under another name: it too replaces a key
+that exists.
+
 KEY is a name or a Jinja-style path: aws.prod.secret_key, users[0].password,
 aws['key.with.dots']. Missing mappings along a path are created. A new key is
 appended; an existing scalar is replaced in place, keeping its inline comment.
@@ -464,8 +467,13 @@ def _hides_unrecognized_set_value(message: str) -> bool:
     return any(token.startswith("-") and not token.startswith("--") for token in tokens)
 
 
+# `create` is another name for `set`. argparse reports the name that was typed, so
+# everything that asks "is this set?" must ask for both.
+_SET_NAMES = ("set", "create")
+# The commands that take a secret as VALUE, which a usage error must not echo.
+_VALUE_COMMANDS = frozenset({*_SET_NAMES, "update"})
 # The commands that take --json.
-_JSON_COMMANDS = frozenset({"status", "find-keys", "set", "update", "delete"})
+_JSON_COMMANDS = frozenset({"status", "find-keys", "delete", *_VALUE_COMMANDS})
 
 
 def _wants_json(argv: list[str]) -> bool:
@@ -483,7 +491,7 @@ def _refuse_attached_short_option(argv: list[str]) -> None:
     (then warns about a password file named after the secret). Neither error path can be
     hooked safely, so refuse before parsing, without echoing the token.
     """
-    if not argv or argv[0] not in ("set", "update"):
+    if not argv or argv[0] not in _VALUE_COMMANDS:
         return
     for token in argv[1:]:
         if token == "--":
@@ -596,7 +604,7 @@ def _build_argument_parser(json_errors: bool = False):
         # into tickets. Subparsers hand unrecognized arguments to this, the
         # top-level parser, so set needs no hook of its own.
         argv = getattr(parser, "_pilfer_argv", ())
-        if ("set" in argv or "update" in argv) and _hides_unrecognized_set_value(message):
+        if not _VALUE_COMMANDS.isdisjoint(argv) and _hides_unrecognized_set_value(message):
             if parser.json_errors:
                 _Parser.error(parser, "put -- before a value that starts with -")
             parser.exit(2, f"{parser.prog}: error: put -- before a value that starts with -\n")
@@ -620,9 +628,10 @@ def _build_argument_parser(json_errors: bool = False):
 
     parser.json_errors = json_errors
 
-    def command(name, summary, description, usage, examples, notes):
+    def command(name, summary, description, usage, examples, notes, aliases=()):
         sub = subparsers.add_parser(
             name,
+            aliases=aliases,
             help=summary,
             description=description,
             usage=f"%(prog)s {usage}".rstrip(),
@@ -737,6 +746,7 @@ def _build_argument_parser(json_errors: bool = False):
         "[OPTIONS] FILE KEY [VALUE]",
         _SET_EXAMPLES,
         _SET_NOTES,
+        aliases=_SET_NAMES[1:],
     )
     completion.mark_file(
         set_parser.add_argument("file", metavar="FILE", help="Whole-file vault YAML")
@@ -1021,7 +1031,7 @@ def _main(argv=None):
     try:
         if args.action == "status":
             return _run_status(args)
-        if args.action == "set":
+        if args.action in _SET_NAMES:
             return _run_set(args)
         if args.action == "completion":
             return completion.run_completion(args, parser)

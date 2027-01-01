@@ -103,7 +103,7 @@ A whole-file vault hides its key names from `grep`. `find-keys` decrypts each fi
 
 ## set
 
-`pilfer set FILE KEY` adds or replaces a key in a whole-file vault without opening a session.
+`pilfer set FILE KEY` adds or replaces a key in a whole-file vault without opening a session. `pilfer create` is the same command under another name, so it also replaces a key that exists.
 
 - Pilfer creates missing mappings along the path. It refuses a path whose parent is not a mapping, or whose list index is out of range. It adds to an empty `{}`, but to no other flow mapping.
 - The value stays in memory and is saved as a string, even if it looks like a YAML boolean or number.

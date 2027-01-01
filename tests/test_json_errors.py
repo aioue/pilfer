@@ -238,6 +238,48 @@ class TestJsonResults(JsonErrorBase):
         )
 
 
+class TestCreateIsSet(JsonErrorBase):
+    """`create` is another name for `set`, with every guard that keeps a value out of messages."""
+
+    def _both(self, *args: str) -> list:
+        results = []
+        for name in ("set", "create"):
+            self.vault.write_bytes(self.before)
+            code, out, err = self._main(name, *args)
+            results.append((code, out, err, self._plain()))
+        return results
+
+    def test_same_result_and_messages(self) -> None:
+        pw = ("-p", str(self.password))
+        for args, status in (
+            ((*pw, "secrets.yml", "fresh", "x"), 0),
+            ((*pw, "secrets.yml", "tail", "x"), 0),  # replaces, as set does
+            (("--json", *pw, "secrets.yml", "tail", "x"), 0),
+            (("--dry-run", *pw, "secrets.yml", "tail"), 0),
+            ((*pw, "secrets.yml", "aws", "x"), 1),
+            (("--json", *pw, "secrets.yml", "aws", "x"), 1),
+            (("--json",), 2),
+            (("--help",), 0),
+        ):
+            with self.subTest(args=args):
+                with_set, with_create = self._both(*args)
+                self.assertEqual(with_set[0] or 0, status)
+                self.assertEqual(with_set, with_create)
+
+    def test_a_value_that_looks_like_an_option_is_not_echoed(self) -> None:
+        for args in (
+            ("secrets.yml", "tail", "-" + NEW_VALUE),
+            ("--json", "secrets.yml", "tail", "-" + NEW_VALUE),
+            ("secrets.yml", "tail", "x", "-" + NEW_VALUE),
+            ("secrets.yml", "tail", "-p" + NEW_VALUE),
+        ):
+            with self.subTest(args=args[:-1]):
+                with_set, with_create = self._both(*args)
+                self.assertEqual(with_create[0], 2)
+                self.assertEqual(with_set, with_create)
+                self._no_secret(with_create[1] + with_create[2])
+
+
 class TestExitStatusContract(unittest.TestCase):
     def test_codes_are_documented_in_help(self) -> None:
         parser = _build_argument_parser()
