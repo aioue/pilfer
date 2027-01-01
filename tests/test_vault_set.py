@@ -1529,6 +1529,13 @@ class TestReviewedSetBugs(VaultSetBase):
                     self.assertNotIn(secret[2:].encode(), combined)
                     self._assert_untouched()
 
+    def test_extra_argument_after_double_dash_is_refused_without_echo(self) -> None:
+        for command in (["set", "v.yml"], ["create", "v.yml"], ["update"]):
+            with self.subTest(command=command[0]):
+                result = self._run(*command, "key", "value", "--", "-hunter2SECRET")
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn(b"hunter2SECRET", result.stdout + result.stderr)
+
     def test_attached_short_option_hint_survives_valid_forms(self) -> None:
         result = self._run(
             "set", "-p", str(self.password), str(self.vault), "target", "--", "-hunter2"

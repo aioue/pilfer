@@ -18,6 +18,7 @@ plaintext secrets as far as pilfer knows.
 
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import yaml
@@ -130,7 +131,7 @@ def _cut(text: str, root: yaml.Node | None, keypath: list) -> tuple[str, int]:
     # remove it but bring the merged value back.
     if shared_on_path(root, keypath[: depth + 1]) or has_merge_key(container):
         raise PilferError(SHARED_MESSAGE.format(shown=shown))
-    if node is None or container is None:
+    if root is None or node is None or container is None:
         raise PilferError(f"{shown} does not exist", code="key_not_found")
     if not isinstance(node, yaml.ScalarNode):
         what = "mapping" if isinstance(node, yaml.MappingNode) else "list"
@@ -150,7 +151,7 @@ def _cut(text: str, root: yaml.Node | None, keypath: list) -> tuple[str, int]:
     own_line = not text[line_start:key_start].strip(" ")
     start = line_start if own_line else key_start
     end = _value_end(text, node)
-    comments = _comment_lines_above(text, container, index, start) if own_line else 0
+    comments = _comment_lines_above(text, root, line_start)
 
     if len(container.value) == 1:
         new_text = _leave_empty(text, root, keypath[:-1], container, start, end)
@@ -170,20 +171,24 @@ def _line_end(text: str, index: int) -> int:
 
 
 def _value_end(text: str, node) -> int:
-    """Offset of the line after a scalar. A comment on its last line goes with it."""
+    """Offset of the line after a scalar. Comments up to there, its last line included, go with it."""
     start, end = node.start_mark.index, node.end_mark.index
     if node.style in ("|", ">"):
         return block_scalar_end(text, start, end, lambda index: _line_end(text, index))
     return _line_end(text, end)
 
 
-def _comment_lines_above(text: str, container: yaml.MappingNode, index: int, start: int) -> int:
-    """How many comment lines sit directly above the key. They are counted, never shown."""
-    # Not above the previous value: a `#` line in a block scalar is its content.
-    floor = after_last_line(text, container.value[index - 1][1]) if index else 0
+def _comment_lines_above(text: str, root: yaml.Node, line_start: int) -> int:
+    """How many comment lines sit directly above the key's line. They are counted, never shown."""
+    # Not above the end of the scalar before the line, whichever mapping or list it is
+    # in: a `#` line in a block scalar is its content.
+    ends = (
+        after_last_line(text, node) for node in _nodes(root) if isinstance(node, yaml.ScalarNode)
+    )
+    floor = max((end for end in ends if end <= line_start), default=0)
     count = 0
-    for line in reversed(text[floor:start].splitlines()):
-        if not line.lstrip(" ").startswith("#"):
+    for line in reversed(text[floor:line_start].splitlines()):
+        if not line.lstrip(" \ufeff").startswith("#"):
             break
         count += 1
     return count
@@ -235,15 +240,22 @@ def _check_cut(
 
 def _without_pair(root: yaml.Node, key_at: int) -> yaml.Node:
     """root with the pair whose key starts at offset key_at taken out, in place."""
+    for node in _nodes(root):
+        if isinstance(node, yaml.MappingNode):
+            node.value = [pair for pair in node.value if pair[0].start_mark.index != key_at]
+    return root
+
+
+def _nodes(root: yaml.Node) -> Iterator[yaml.Node]:
+    """Every node of a composed document, once each. A caller may edit the one it holds."""
     stack, seen = [root], set()
     while stack:
         node = stack.pop()
         if id(node) in seen:
             continue
         seen.add(id(node))
+        yield node
         if isinstance(node, yaml.MappingNode):
-            node.value = [pair for pair in node.value if pair[0].start_mark.index != key_at]
             stack.extend(part for pair in node.value for part in pair)
         elif isinstance(node, yaml.SequenceNode):
             stack.extend(node.value)
-    return root

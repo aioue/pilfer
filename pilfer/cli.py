@@ -3,7 +3,6 @@
 # heavily borrows from this excellent repo https://github.com/dellis23/ansible-toolkit
 
 # pilfer - decrypt all ansible vault files recursively for search/editing
-# pilfer [open|close|rekey|set]
 
 import argparse
 import contextlib
@@ -309,7 +308,7 @@ _CREATE_NOTES = """
 Create never replaces anything: when KEY is in FILE already, whatever its value,
 it stops before it asks for one. 'pilfer update' replaces the value of a key that
 exists, and 'pilfer set' does either. Create looks in FILE only, so it does not
-notice the same key in another file; 'pilfer find-keys KEY' does.
+notice the same key in another file; 'pilfer find-keys --path KEY' does.
 
 Key paths, how the value is read and stored, and the other refusals are the same
 as for 'pilfer set'; see 'pilfer set --help'.
@@ -420,7 +419,8 @@ are refused.
 Exit status: 0 printed, 1 refused or failed, 2 usage error, 3 no vault password,
 4 the file is open in a pilfer session, 5 key not found, 6 key in several files
 (pass --file), 141 output closed. get has no --json: stdout carries the value,
-so its errors stay on stderr; 'pilfer find-keys --json KEY' lists the files.
+so its errors stay on stderr; 'pilfer find-keys --json --path KEY' lists the
+files.
 """
 
 _REKEY_EXAMPLES = """

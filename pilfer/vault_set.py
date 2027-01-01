@@ -429,7 +429,15 @@ def locate_node(root, path: list):
                     )
                 if not matches:
                     return depth, node, None, resolved + path[depth:]
-                resolved.append(loader.construct_object(matches[0][0]))
+                try:
+                    resolved.append(loader.construct_object(matches[0][0]))
+                except Exception:
+                    # An unknown tag, or a key such as 2023-02-30. The exception quotes
+                    # the key's line, and so the value.
+                    raise PilferError(
+                        f"{shown_path(path[: depth + 1])} is a key pilfer cannot read "
+                        "(a custom tag or an invalid date); edit it in a pilfer open session"
+                    ) from None
                 child = matches[0][1]
             if depth == len(path) - 1:
                 return depth, node, child, resolved
@@ -537,7 +545,8 @@ def _open_empty_braces(text: str, root, parent: list, container) -> tuple[str, i
         node.flow_style for _, node in on_path[:-1]
     ):
         return None
-    line_start = text.rfind("\n", 0, start) + 1
+    # After a byte order mark, which stays the first character of the file.
+    line_start = text.rfind("\n", 0, start) + 1 or int(text.startswith("\ufeff"))
     newline = text.find("\n", end)
     line_end = len(text) if newline < 0 else newline + 1
     before, after = text[line_start:start], text[end:line_end]
@@ -727,7 +736,7 @@ def _edit_plaintext(
         names = new_names
         lines = [" " * (indent + 2 * i) + f"{_yaml_key(name)}:" for i, name in enumerate(names)]
         lines[-1] += f" {rendered}"
-        separator = newline if position and text[position - 1] != "\n" else ""
+        separator = newline if position and text[position - 1] not in "\n\ufeff" else ""
         new_text = (
             f"{text[:position]}{separator}" + newline.join(lines) + f"{newline}{text[position:]}"
         )

@@ -152,6 +152,7 @@ class TestDeleteText(DeleteBase):
             ("l:\n- a: 1\n- b: 2\n", "l[0].a"),
             ("o:\n  l:\n    - a: 1\n", "o.l[0].a"),
             ("aws:\r\n  token: x\r\nb: 1\r\n", "aws.token"),
+            ("\ufeffa: 1\n", "a"),
         ):
             with self.subTest(text=text):
                 vault = self._encrypt(text)
@@ -170,6 +171,19 @@ class TestDeleteText(DeleteBase):
         vault = self._encrypt("{}\n")
         set_keys(vault, {"a.b": "1", "c": "2"}, str(self.password))
         self.assertEqual(_load(self._text(vault)), {"a": {"b": "1"}, "c": "2"})
+
+    def test_set_into_empty_braces_keeps_the_layout(self) -> None:
+        for text, key, after in (
+            ("aws: {}\n", "aws.token", 'aws:\n  token: "new"\n'),
+            ("l:\n- {}\n", "l[0].a", 'l:\n-\n  a: "new"\n'),
+            ("a:\n  {}  # note\n", "a.b", 'a:\n  # note\n  b: "new"\n'),
+            ("\ufeff{}\n", "a", '\ufeffa: "new"\n'),
+            ("\ufeff{}  # note\n", "a", '\ufeff# note\na: "new"\n'),
+        ):
+            with self.subTest(text=text):
+                vault = self._encrypt(text)
+                set_keys(vault, {key: "new"}, str(self.password))
+                self.assertEqual(self._text(vault), after)
 
     def test_set_refuses_flow_mappings_it_cannot_add_to(self) -> None:
         for text, key in (
@@ -221,9 +235,43 @@ class TestDeleteText(DeleteBase):
             ("a: |\n  # text\nk: 1\n", 0),
             ("a: |\n  # text\n# real\nk: 1\n", 1),
             ("a: 1  # its own\nk: 1\n", 0),
+            ("\ufeff# one\nk: 1\nz: 1\n", 1),
         ):
             with self.subTest(text=text):
                 self.assertEqual(delete_key(self._encrypt(text), "k", str(self.password)), count)
+
+    def test_comment_count_in_nested_mappings_and_lists(self) -> None:
+        for text, key, count in (
+            ("a:\n  # one\n  # two\n  k: 1\n  z: 1\n", "a.k", 2),
+            # The first key of a list item shares its line with the dash.
+            ("l:\n  # one\n  - k: 1\n    z: 1\n", "l[0].k", 1),
+            ("l:\n  # one\n  - k: 1\n", "l[0].k", 1),
+            ("l:\n  - a: 1\n  # one\n  - k: 1\n    z: 1\n", "l[1].k", 1),
+            ("l:\n  - |\n    # text\n  - k: 1\n    z: 1\n", "l[1].k", 0),
+            ("l:\n- - |\n    # text\n- - k: 1\n    z: 1\n", "l[1][0].k", 0),
+            ("l:\n  - a: 1  # its own\n  - k: 1\n    z: 1\n", "l[1].k", 0),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(delete_key(self._encrypt(text), key, str(self.password)), count)
+
+    def test_a_key_that_cannot_be_read_is_refused_without_quoting_it(self) -> None:
+        """PyYAML's own error quotes the key's line, which holds the value."""
+        for text, key in (
+            ("!custom k: hunter2\nz: 1\n", "k"),
+            ("!vault k: hunter2\nz: 1\n", "k"),
+            ("!ref a: {x: hunter2}\nz: 1\n", "a.x"),
+            ("!ref a:\n  k: hunter2\n  z: 1\n", "a.k"),
+            ("2023-02-30: hunter2\nz: 1\n", "['2023-02-30']"),
+        ):
+            with self.subTest(text=text):
+                vault = self._encrypt(text)
+                before = vault.read_bytes()
+                for extra in ((), ("--json",), ("--dry-run",)):
+                    code, out, err = self._delete("--file", str(vault), *extra, key)
+                    self.assertEqual(code, 1)
+                    self.assertIn("is a key pilfer cannot read", out + err)
+                    self.assertNotIn("hunter2", out + err)
+                self.assertEqual(vault.read_bytes(), before)
 
 
 class TestDeleteCommand(DeleteBase):

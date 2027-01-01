@@ -107,7 +107,7 @@ A whole-file vault hides its key names from `grep`. `find-keys` decrypts each fi
 
 - A key that exists is never touched, whatever its value: null, a mapping and the value you were about to write included. The check and the write happen under one lock, so two `create` commands cannot both succeed.
 - It stops before it asks for a value.
-- It looks only in `FILE`. `pilfer find-keys KEY` shows whether another file holds the same key.
+- It looks only in `FILE`. `pilfer find-keys --path KEY` shows whether another file holds the same key.
 - Everything else is as for [`set`](#set).
 
 | Command | The key exists | The key is missing |
@@ -154,7 +154,7 @@ To check whether an update can be made before an action you cannot undo, such as
 - It does not ask first. `--dry-run` prints `would delete KEY in FILE` and writes nothing. Only git, or another backup, can bring a deleted value back.
 - It deletes single values, multi-line ones included. It refuses a mapping or a list, so a short path cannot remove every secret under it, and a list item (`users[0]`), because the items after it would be renumbered.
 - It refuses a key in a flow mapping (`{a: 1}`), and a key path that touches a YAML anchor, alias or `<<` merge. Edit those in a `pilfer open` session.
-- A comment on the value's last line goes with it. Comment lines above the key stay, because they may describe more than that key, and `delete` says how many there are. It does not print them: in a vault they are secret too.
+- Comments beside or inside the value, from the key's line to the value's last line, go with it and are not counted. Comment lines above the key stay, because they may describe more than that key, and `delete` says how many there are. It does not print them: in a vault they are secret too.
 - The last key of a mapping leaves `{}` (`aws: {}`, or `{}` for the whole file), so a play that reads the mapping does not find null there. `pilfer create` can add keys to it again.
 - Before writing, pilfer checks that the rest of the file reads back unchanged, and refuses if it does not.
 - An inline `!vault` value is removed without being decrypted, so that needs no vault password unless the tree also holds whole-file vaults to search.
@@ -229,7 +229,7 @@ With `--json` (`status`, `find-keys`, `set`, `create`, `update`, `delete`), a fa
 - `error` is the message the text view prints. `files` names the files the failure is about, or is empty. Neither ever holds a value.
 - It is the last line on stdout. `find-keys --json` may print matches before it, so tell the two apart by the `error` key.
 - stdout, not stderr, so that under `--json` stdout is only JSON and a script reads one stream. stderr keeps the per-file warnings in prose.
-- `get` has no `--json`: its stdout is the value, and an error there would be fed to the command reading the pipe. Use its exit status, and `pilfer find-keys --json KEY` to list the files that hold a key.
+- `get` has no `--json`: its stdout is the value, and an error there would be fed to the command reading the pipe. Use its exit status, and `pilfer find-keys --json --path KEY` to list the files that hold a key.
 
 `set --json`, `create --json` and `update --json` print one object on success: `{"file": "secrets.yml", "key": "db_password", "action": "updated", "dry_run": false, "value_checked": true}`. `action` is `added`, `updated` or `unchanged`, for a dry run too; `dry_run` true means nothing was written. `value_checked` is false for a dry run that read no value.
 

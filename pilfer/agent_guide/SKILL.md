@@ -50,7 +50,7 @@ openssl rand -base64 32 | pilfer create group_vars/all/vault.yml new_password
 ```
 
 - `pilfer update KEY` finds the file that holds KEY and replaces the value.
-- `pilfer create FILE KEY` adds a new key to one whole-file vault, and refuses a key that exists in it (exit 8). Missing mappings along the path are created. It looks only in FILE, so run `pilfer find-keys KEY` first.
+- `pilfer create FILE KEY` adds a new key to one whole-file vault, and refuses a key that exists in it (exit 8). Missing mappings along the path are created. It looks only in FILE, so run `pilfer find-keys --path KEY` first. Without `--path`, a pattern is compared with the last name only, so `aws.prod.token` matches nothing.
 - `pilfer set FILE KEY` does either: it adds the key, or overwrites its value without asking. Use `create` or `update` when you know which one the user means, and `set` only when both are right, as in a script that runs again.
 - Add `--dry-run` first. It never reads stdin, writes nothing and prints `would update` or `would add`. An agent never passes VALUE, so the dry run checks the file and key path only and prints `The value was not checked: stdin was not read.`
 - Writing the value that is already stored prints `unchanged` and leaves the file alone, so repeating a write is safe.
@@ -88,7 +88,7 @@ Delete a key only when the user asked for that key to go. `delete` does not ask 
 
 - It deletes one single value, multi-line ones included. A mapping or list is refused (exit 1): delete its keys one at a time, and only those the user named. A list item (`users[0]`) is refused, and so is a key in a flow mapping (`{a: 1}`): tell the user to edit it in a `pilfer open` session.
 - The last key of a mapping leaves `aws: {}` (or `{}` for the whole file). `pilfer create` can add keys to it again.
-- Comment lines above the key stay. `delete` says how many there are, without printing them. Pass that on to the user: a comment can hold an old value, and only they can edit it.
+- Comments beside or inside the value go with it, uncounted. Comment lines above the key stay. `delete` says how many there are, without printing them. Pass that on to the user: a comment can hold an old value, and only they can edit it.
 - With `--json` it prints `file`, `key`, `action` (`deleted`, for a dry run too), `dry_run` and `comment_lines_above`.
 
 ## Pipe a value into a command
