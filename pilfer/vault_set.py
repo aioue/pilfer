@@ -1,6 +1,6 @@
 # Copyright: (c) 2026, Tom Paine <github@aioue.net>
 # GNU General Public License v3.0+ (see PILFER_LICENSE.txt or https://www.gnu.org/licenses/gpl-3.0.txt)
-"""pilfer set: change scalar values, by key path, in a closed whole-file vault.
+"""pilfer set and create: write scalar values, by key path, in a closed whole-file vault.
 
 Decrypts and encrypts in memory, so plaintext never touches disk. The
 destination is replaced only after the new ciphertext is complete and decrypts
@@ -137,6 +137,7 @@ def set_keys(
     *,
     check_only: bool = False,
     create: bool = True,
+    replace: bool = True,
 ) -> dict[str, str]:
     """Insert or replace scalars, by key path, in one encrypt. Returns key -> added/updated/unchanged.
 
@@ -147,7 +148,8 @@ def set_keys(
     All keys land in one write, so a crash cannot leave some of them set. A new
     key is appended at the end. A key may be a Jinja path (`aws.prod.key`,
     `users[0].password`); missing mappings along it are created. create=False
-    refuses a key that does not exist (pilfer update). If nothing changes, the
+    refuses a key that does not exist (pilfer update), and replace=False one that
+    does (pilfer create), whatever its value. If nothing changes, the
     file bytes are left alone so git does not see a new vault blob. Error
     messages never contain a value or a decrypted line. Every refusal and
     failure is a PilferError.
@@ -170,7 +172,7 @@ def set_keys(
         _check_value(key, value)
 
     try:
-        return _set_keys(path, values, vault_password_file, check_only, create)
+        return _set_keys(path, values, vault_password_file, check_only, create, replace)
     except VaultLabelError as exc:
         raise PilferError(str(exc)) from None
     except OSError as exc:
@@ -216,7 +218,12 @@ def _check_new_top_name(top: str) -> None:
 
 @locked_by_path
 def _set_keys(
-    path: Path, values: Mapping[str, str], vault_password_file, check_only: bool, create: bool
+    path: Path,
+    values: Mapping[str, str],
+    vault_password_file,
+    check_only: bool,
+    create: bool,
+    replace: bool,
 ) -> dict[str, str]:
     """The edit itself. No sidecar recheck before the write is needed: this holds
     vault_file_lock from its first read, and open writes its sidecar under it.
@@ -226,7 +233,7 @@ def _set_keys(
     actions = {}
     edited = text
     for key, value in values.items():
-        edited, actions[key] = _edit_plaintext(edited, key, value, create=create)
+        edited, actions[key] = _edit_plaintext(edited, key, value, create=create, replace=replace)
     if edited == text:
         if check_only:
             # A no-op edit used to return before the temp write, so a placeholder
@@ -321,7 +328,7 @@ def _read_closed_vault(path: Path) -> bytes:
                 "'pilfer update KEY --include-encrypted-vars'."
             )
         else:
-            message += " pilfer set edits whole-file vaults only."
+            message += " set and create edit whole-file vaults only."
         raise PilferError(message)
     return original
 
@@ -606,7 +613,9 @@ def compose_vault_text(text: str) -> yaml.Node | None:
     return root
 
 
-def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> tuple[str, str]:
+def _edit_plaintext(
+    text: str, key: str, value: str, *, create: bool = True, replace: bool = True
+) -> tuple[str, str]:
     path = parse_key_path(key)
     shown = shown_path(path)
     root = compose_vault_text(text)
@@ -622,6 +631,12 @@ def _edit_plaintext(text: str, key: str, value: str, *, create: bool = True) -> 
         raise PilferError("vault plaintext is not a YAML mapping")
 
     depth, container, node, loaded_path = locate_node(root, path)
+    if node is not None and not replace:
+        # Before the refusals below: a mapping, or a value under an anchor, exists too.
+        raise PilferError(
+            f"{shown} already exists; to replace its value run: pilfer update --file FILE KEY",
+            code="key_exists",
+        )
     # The names a create adds below the deepest mapping that exists. A list index
     # among them refuses below, as a list cannot be created.
     new_names = [segment for segment in path[depth:] if isinstance(segment, str)]
@@ -840,7 +855,7 @@ def _update_inline(path: Path, keypath: list, value: str, vault: VaultLib, check
 
 
 def warn_value_on_argv(args) -> None:
-    """Warn on stderr when VALUE came from the command line (set and update)."""
+    """Warn on stderr when VALUE came from the command line (set, create and update)."""
     if getattr(args, "value", None) is not None:
         print(
             "pilfer: warning: VALUE on the command line is visible in ps and shell "
@@ -850,7 +865,7 @@ def warn_value_on_argv(args) -> None:
 
 
 def read_value(key: str) -> str:
-    """Read a value for `pilfer set` and `pilfer update` without putting it on the command line.
+    """Read a value for `pilfer set`, `create` and `update` without putting it on the command line.
 
     A terminal gets a no-echo prompt. Piped or redirected input is read whole and
     one trailing line ending is dropped, so `echo "$TOKEN" | pilfer set ...` stores

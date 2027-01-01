@@ -12,7 +12,7 @@ import sys
 
 # Failure codes a script can test without parsing English. Each names the exit
 # status of the commands that change or read a value (open, close, rekey, set,
-# update, get); anything without a code of its own is "error", exit 1. 2 stays
+# create, update, delete, get); anything without a code of its own is "error", exit 1. 2 stays
 # argparse's usage error. find-keys and status keep their older contract (any
 # error is exit 2) and report the code only in --json output.
 EXIT_STATUS = {
@@ -23,6 +23,7 @@ EXIT_STATUS = {
     "key_not_found": 5,
     "ambiguous_key": 6,
     "no_session": 7,
+    "key_exists": 8,
     "interrupted": 130,
 }
 

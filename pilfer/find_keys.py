@@ -474,7 +474,7 @@ def _find_target(args, keypath: list, vault: _LazyVault, verb: str) -> KeyHit:
             # nothing to suggest.
             note = ""
         else:
-            note = "; to create it run: pilfer set FILE KEY"
+            note = "; to create it run: pilfer create FILE KEY"
         # Not found, but an unreadable file may hold it: that is not "missing", so
         # a script that would create the key on key_not_found must not.
         raise PilferError(

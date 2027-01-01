@@ -564,7 +564,7 @@ class TestUpdate(FindKeysBase):
     def test_missing_key_points_to_set(self) -> None:
         code, _, err = self._update("nope.key", "v")
         self.assertEqual(code, 5)
-        self.assertIn("pilfer set FILE KEY", err)
+        self.assertIn("pilfer create FILE KEY", err)
         self._assert_untouched()
 
     def test_ambiguous_listing_is_capped_and_names_are_escaped(self) -> None:

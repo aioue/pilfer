@@ -83,7 +83,7 @@ t.yml: api_token
 
 A whole-file vault hides its key names from `grep`. `find-keys` decrypts each file in memory, so it shows those names to anyone who has the password. Pilfer has no value search, because that would let you guess a secret. `pilfer get` reads one value by its exact key name.
 
-`find-keys` can print a path that starts with `[N]` for a file whose top level is a list. `set`, `update` and `delete` refuse those; edit the file in a `pilfer open` session.
+`find-keys` can print a path that starts with `[N]` for a file whose top level is a list. `set`, `create`, `update` and `delete` refuse those; edit the file in a `pilfer open` session.
 
 ## get
 
@@ -96,14 +96,30 @@ A whole-file vault hides its key names from `grep`. `find-keys` decrypts each fi
 
 ## update
 
-`pilfer update KEY [VALUE]` replaces an existing key in whichever vault file holds it. It never creates a key; use `pilfer set FILE KEY` for that. It replaces only a single (scalar) value.
+`pilfer update KEY [VALUE]` replaces an existing key in whichever vault file holds it. It never creates a key; use `pilfer create FILE KEY` for that. It replaces only a single (scalar) value.
 
 - A key path that touches a YAML anchor, alias or `<<` merge is refused, in whole-file vaults and in files with inline values alike. Edit those in a `pilfer open` session.
 - A file that might hold the key but cannot be read is named in the refusal; see [Unreadable files](#unreadable-files).
 
+## create
+
+`pilfer create FILE KEY` adds a new key to a whole-file vault, and refuses one that exists (exit status 8, `key_exists`).
+
+- A key that exists is never touched, whatever its value: null, a mapping and the value you were about to write included. The check and the write happen under one lock, so two `create` commands cannot both succeed.
+- It stops before it asks for a value.
+- It looks only in `FILE`. `pilfer find-keys KEY` shows whether another file holds the same key.
+- Everything else is as for [`set`](#set).
+
+| Command | The key exists | The key is missing |
+|---------|----------------|--------------------|
+| `create FILE KEY` | refused | added |
+| `update KEY` | replaced | refused |
+| `set FILE KEY` | replaced | added |
+| `delete KEY` | removed | refused |
+
 ## set
 
-`pilfer set FILE KEY` adds or replaces a key in a whole-file vault without opening a session. `pilfer create` is the same command under another name, so it also replaces a key that exists.
+`pilfer set FILE KEY` adds or replaces a key in a whole-file vault without opening a session. It suits scripts that run again, such as a token rotation. To be told when the key exists already, use [`create`](#create).
 
 - Pilfer creates missing mappings along the path. It refuses a path whose parent is not a mapping, or whose list index is out of range. It adds to an empty `{}`, but to no other flow mapping.
 - The value stays in memory and is saved as a string, even if it looks like a YAML boolean or number.
@@ -127,6 +143,8 @@ set_keys(path, {key: value}, password_file)
 - Ansible reads its config once, when it is first imported, so a script gets the `ansible.cfg` of the directory it imported pilfer from.
 - Failures and refusals raise `PilferError`. This includes an unreadable password file when no other source loads, a failing password script and failed encryption.
 
+`replace=False` refuses a key that exists, as `pilfer create` does, and `create=False` one that does not.
+
 To check whether an update can be made before an action you cannot undo, such as minting a token, call `set_keys` with a placeholder value and `check_only=True`. This performs the edit and encryption and writes a temporary ciphertext file beside the vault, but skips the final rename. It can therefore catch problems such as a read-only directory or a full disk.
 
 ## delete
@@ -137,7 +155,7 @@ To check whether an update can be made before an action you cannot undo, such as
 - It deletes single values, multi-line ones included. It refuses a mapping or a list, so a short path cannot remove every secret under it, and a list item (`users[0]`), because the items after it would be renumbered.
 - It refuses a key in a flow mapping (`{a: 1}`), and a key path that touches a YAML anchor, alias or `<<` merge. Edit those in a `pilfer open` session.
 - A comment on the value's last line goes with it. Comment lines above the key stay, because they may describe more than that key, and `delete` says how many there are. It does not print them: in a vault they are secret too.
-- The last key of a mapping leaves `{}` (`aws: {}`, or `{}` for the whole file), so a play that reads the mapping does not find null there. `pilfer set` can add keys to it again.
+- The last key of a mapping leaves `{}` (`aws: {}`, or `{}` for the whole file), so a play that reads the mapping does not find null there. `pilfer create` can add keys to it again.
 - Before writing, pilfer checks that the rest of the file reads back unchanged, and refuses if it does not.
 - An inline `!vault` value is removed without being decrypted, so that needs no vault password unless the tree also holds whole-file vaults to search.
 
@@ -145,7 +163,7 @@ From Python, `pilfer.vault_delete.delete_key(path, key, password_file)` deletes 
 
 ## Preview a change, and unchanged values
 
-`--dry-run` on `set` and `update` runs every check of a real run and stops before writing. It prints `would update KEY in FILE` or `would add KEY in FILE`.
+`--dry-run` on `set`, `create` and `update` runs every check of a real run and stops before writing. It prints `would update KEY in FILE` or `would add KEY in FILE`.
 
 - It never reads stdin, so nothing prompts. A VALUE on the command line is checked too. Without one, pilfer prints `The value was not checked: stdin was not read.`
 - It still needs the vault password for a whole-file vault, and it refuses what a real run refuses: a missing file, an ambiguous or missing key, a bad path, a file open in a session.
@@ -154,9 +172,9 @@ When the new value equals the stored one, `set` and `update` print `unchanged KE
 
 ## Without a terminal
 
-Pilfer does not wait for input it cannot get. With no terminal, a command that would have to ask stops at once with an error that names the alternative. `set`, `update` and `rekey` say what to do in their own help. The rule that crosses commands:
+Pilfer does not wait for input it cannot get. With no terminal, a command that would have to ask stops at once with an error that names the alternative. `set`, `create`, `update` and `rekey` say what to do in their own help. The rule that crosses commands:
 
-- A password is never read from piped input, so a value piped to `set` or `update` cannot be taken for one. Use `-p FILE` or `--vault-id LABEL@FILE` instead of `-J` or `--vault-id LABEL@prompt`.
+- A password is never read from piped input, so a value piped to `set`, `create` or `update` cannot be taken for one. Use `-p FILE` or `--vault-id LABEL@FILE` instead of `-J` or `--vault-id LABEL@prompt`.
 
 Behaviour at a terminal is unchanged. Piping a value to `set` while typing the password at the terminal still works.
 
@@ -189,11 +207,12 @@ The commands that read or change values exit with a fixed status for each common
 | 0 | | Done | all |
 | 1 | `error` | Any other failure or refusal | all |
 | 2 | `usage` | Bad command line | all |
-| 3 | `no_password` | No vault password could be loaded: no source, a prompt with no terminal, a password file or script that failed | `open`, `close`, `rekey`, `get`, `set`, `update`, `delete` |
-| 4 | `session_open` | A pilfer session is open: the file is open (`get`, `set`, `update`, `delete`), or one is already open (`open`, `rekey`) | `open`, `rekey`, `get`, `set`, `update`, `delete` |
+| 3 | `no_password` | No vault password could be loaded: no source, a prompt with no terminal, a password file or script that failed | `open`, `close`, `rekey`, `get`, `set`, `create`, `update`, `delete` |
+| 4 | `session_open` | A pilfer session is open: the file is open (`get`, `set`, `create`, `update`, `delete`), or one is already open (`open`, `rekey`) | `open`, `rekey`, `get`, `set`, `create`, `update`, `delete` |
 | 5 | `key_not_found` | The key is in no vault file, or only as an inline value without `--include-encrypted-vars` | `get`, `update`, `delete` |
 | 6 | `ambiguous_key` | The key is in several files; pass `--file` | `get`, `update`, `delete` |
 | 7 | `no_session` | `close` found no session in this directory | `close` |
+| 8 | `key_exists` | The key is in the file already | `create` |
 | 130 | `interrupted` | Ctrl-c | all |
 | 141 | | The output pipe closed early | `find-keys`, `get` |
 
@@ -201,7 +220,7 @@ A key that is not found while some file could not be read exits 1, not 5: that f
 
 `find-keys` and `status` keep their older contract: 2 for any error, and `find-keys` exits 1 when nothing matched. Their `--json` error line carries the code.
 
-With `--json` (`status`, `find-keys`, `set`, `update`, `delete`), a failure prints one JSON line on stdout instead of the `Error:` message:
+With `--json` (`status`, `find-keys`, `set`, `create`, `update`, `delete`), a failure prints one JSON line on stdout instead of the `Error:` message:
 
 ```json
 {"error": "db_password is in 2 files; pass --file FILE to choose one:\n  a.yml\n  b.yml", "code": "ambiguous_key", "files": ["a.yml", "b.yml"]}
@@ -212,7 +231,7 @@ With `--json` (`status`, `find-keys`, `set`, `update`, `delete`), a failure prin
 - stdout, not stderr, so that under `--json` stdout is only JSON and a script reads one stream. stderr keeps the per-file warnings in prose.
 - `get` has no `--json`: its stdout is the value, and an error there would be fed to the command reading the pipe. Use its exit status, and `pilfer find-keys --json KEY` to list the files that hold a key.
 
-`set --json` and `update --json` print one object on success: `{"file": "secrets.yml", "key": "db_password", "action": "updated", "dry_run": false, "value_checked": true}`. `action` is `added`, `updated` or `unchanged`, for a dry run too; `dry_run` true means nothing was written. `value_checked` is false for a dry run that read no value.
+`set --json`, `create --json` and `update --json` print one object on success: `{"file": "secrets.yml", "key": "db_password", "action": "updated", "dry_run": false, "value_checked": true}`. `action` is `added`, `updated` or `unchanged`, for a dry run too; `dry_run` true means nothing was written. `value_checked` is false for a dry run that read no value.
 
 `delete --json` prints `{"file": "secrets.yml", "key": "db_password", "action": "deleted", "dry_run": false, "comment_lines_above": 0}`. `action` is `deleted` for a dry run too.
 
@@ -232,6 +251,6 @@ pilfer completion bash > ~/.local/share/bash-completion/completions/pilfer
 
 ## For AI agents
 
-`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find, change and delete secrets with `find-keys`, `update`, `set` and `delete`, without printing values. It allows agents to use `get` only to pipe a value into another command's stdin or environment, and to tell the user how to see a value themselves.
+`pilfer agent-guide` prints a `SKILL.md` that tells a coding agent to find, change and delete secrets with `find-keys`, `create`, `update`, `set` and `delete`, without printing values. It allows agents to use `get` only to pipe a value into another command's stdin or environment, and to tell the user how to see a value themselves.
 
 The guide's `paths` frontmatter is read by Claude Code only. It activates the skill once a session works with an Ansible file (`ansible.cfg`, a `.yml` or `.yaml` file, `group_vars/`, `host_vars/`), so the skill is not listed in projects that have none. Other agents ignore the field and list the skill everywhere it is installed.

@@ -138,7 +138,8 @@ Examples:
   pilfer close                          re-encrypt them when you are done
   pilfer status                         is anything still decrypted?
   pilfer find-keys '*token*'            which vault files hold a key like this
-  pilfer set secrets.yml db_password    change one key without opening anything
+  pilfer create vault.yml db_password   add a key without opening anything
+  pilfer update db_password             replace its value, in whichever file holds it
   pilfer delete db_password             remove one, from whichever file holds it
   pilfer agent-guide                    usage notes for AI coding agents
 """
@@ -210,8 +211,8 @@ Exit status: 0 on success (open or not), 2 on an error.
 
 With --json a failure prints one line on stdout instead of the error message:
 {"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
-no_password, session_open, key_not_found, ambiguous_key, no_session,
-interrupted. It never holds a value.
+no_password, session_open, key_not_found, key_exists, ambiguous_key,
+no_session, interrupted. It never holds a value.
 """
 
 _SET_EXAMPLES = """
@@ -225,8 +226,8 @@ Examples:
 """
 
 _SET_NOTES = """
-'pilfer create' is the same command under another name: it too replaces a key
-that exists.
+Set adds KEY or replaces its value, whichever applies, so a script can repeat it.
+To only add a key use 'pilfer create'; to only replace one, 'pilfer update'.
 
 KEY is a name or a Jinja-style path: aws.prod.secret_key, users[0].password,
 aws['key.with.dots']. Missing mappings along a path are created. A new key is
@@ -268,8 +269,8 @@ vault password, 4 the file is open in a pilfer session.
 
 With --json a failure prints one line on stdout instead of the error message:
 {"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
-no_password, session_open, key_not_found, ambiguous_key, no_session,
-interrupted. It never holds a value.
+no_password, session_open, key_not_found, key_exists, ambiguous_key,
+no_session, interrupted. It never holds a value.
 """
 
 _FIND_EXAMPLES = """
@@ -292,8 +293,34 @@ Exit status: 0 a key matched, 1 none matched, 2 an error (any kind).
 
 With --json a failure prints one line on stdout instead of the error message:
 {"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
-no_password, session_open, key_not_found, ambiguous_key, no_session,
-interrupted. It never holds a value.
+no_password, session_open, key_not_found, key_exists, ambiguous_key,
+no_session, interrupted. It never holds a value.
+"""
+
+_CREATE_EXAMPLES = """
+Examples:
+  pilfer create secrets.yml db_password     prompts for the value, hidden
+  pilfer create secrets.yml aws.prod.secret_key
+  printf '%s' "$TOKEN" | pilfer create secrets.yml api_token
+  pilfer create --dry-run secrets.yml db_password   check only, read no value
+"""
+
+_CREATE_NOTES = """
+Create never replaces anything: when KEY is in FILE already, whatever its value,
+it stops before it asks for one. 'pilfer update' replaces the value of a key that
+exists, and 'pilfer set' does either. Create looks in FILE only, so it does not
+notice the same key in another file; 'pilfer find-keys KEY' does.
+
+Key paths, how the value is read and stored, and the other refusals are the same
+as for 'pilfer set'; see 'pilfer set --help'.
+
+Exit status: 0 done, 1 refused or failed, 2 usage error, 3 no vault password, 4
+the file is open in a pilfer session, 8 the key exists.
+
+With --json a failure prints one line on stdout instead of the error message:
+{"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
+no_password, session_open, key_not_found, key_exists, ambiguous_key,
+no_session, interrupted. It never holds a value.
 """
 
 _UPDATE_EXAMPLES = """
@@ -307,7 +334,7 @@ Examples:
 
 _UPDATE_NOTES = """
 Update finds the file that holds KEY. If several files do, it lists them and
-asks for --file. It never creates a key: use 'pilfer set FILE KEY' for that.
+asks for --file. It never adds a key: 'pilfer create FILE KEY' does.
 Value rules, the leading-dash rule and the anchor, merge and non-scalar target
 refusals are the same as for 'pilfer set'.
 It refuses when a file it could not read or decrypt might hold the key; pass
@@ -324,8 +351,8 @@ not be read exits 1, since that file may hold it.
 
 With --json a failure prints one line on stdout instead of the error message:
 {"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
-no_password, session_open, key_not_found, ambiguous_key, no_session,
-interrupted. It never holds a value.
+no_password, session_open, key_not_found, key_exists, ambiguous_key,
+no_session, interrupted. It never holds a value.
 """
 
 _DELETE_EXAMPLES = """
@@ -343,8 +370,8 @@ value and a comment on the value's last line. It does not ask first: run
 --dry-run to preview. Only git, or another backup, can bring the value back.
 
 Comment lines above the key stay, and delete says how many there are. When KEY
-is the last one in a mapping, the mapping is left empty as {}; pilfer set can
-add keys to it again.
+is the last one in a mapping, the mapping is left empty as {}; pilfer create
+can add keys to it again.
 
 delete refuses:
   - a mapping or a list: delete its keys one at a time
@@ -362,8 +389,8 @@ the file is open in a pilfer session, 5 key not found, 6 key in several files
 
 With --json a failure prints one line on stdout instead of the error message:
 {"error": "...", "code": "...", "files": [...]}. code is one of error, usage,
-no_password, session_open, key_not_found, ambiguous_key, no_session,
-interrupted. It never holds a value.
+no_password, session_open, key_not_found, key_exists, ambiguous_key,
+no_session, interrupted. It never holds a value.
 """
 
 _GET_EXAMPLES = """
@@ -467,11 +494,8 @@ def _hides_unrecognized_set_value(message: str) -> bool:
     return any(token.startswith("-") and not token.startswith("--") for token in tokens)
 
 
-# `create` is another name for `set`. argparse reports the name that was typed, so
-# everything that asks "is this set?" must ask for both.
-_SET_NAMES = ("set", "create")
 # The commands that take a secret as VALUE, which a usage error must not echo.
-_VALUE_COMMANDS = frozenset({*_SET_NAMES, "update"})
+_VALUE_COMMANDS = frozenset({"set", "create", "update"})
 # The commands that take --json.
 _JSON_COMMANDS = frozenset({"status", "find-keys", "delete", *_VALUE_COMMANDS})
 
@@ -582,8 +606,32 @@ _DEFAULT_PASSWORD_HELP = (
 )
 
 
+def _add_set_arguments(parser) -> None:
+    """The arguments of set and create, which differ only in what they do to a key that exists."""
+    completion.mark_file(parser.add_argument("file", metavar="FILE", help="Whole-file vault YAML"))
+    parser.add_argument(
+        "key", metavar="KEY", help="Name or path of the key, such as db_password or aws.prod.key"
+    )
+    parser.add_argument(
+        "value",
+        metavar="VALUE",
+        nargs="?",
+        help="New string value (default: read stdin or prompt; use -- before a leading dash)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Check the file and key (and VALUE, if given) and say what would change, "
+            "reading no stdin and writing nothing"
+        ),
+    )
+    _add_json_result_option(parser)
+    _add_vault_options(parser, _DEFAULT_PASSWORD_HELP)
+
+
 def _build_argument_parser(json_errors: bool = False):
-    """Build the pilfer CLI parser (commands: open, close, status, find-keys, get, set, update, delete, rekey, completion, agent-guide).
+    """Build the pilfer CLI parser (commands: open, close, status, find-keys, get, set, create, update, delete, rekey, completion, agent-guide).
 
     json_errors makes every parser print a usage error as the --json error line.
     """
@@ -628,10 +676,9 @@ def _build_argument_parser(json_errors: bool = False):
 
     parser.json_errors = json_errors
 
-    def command(name, summary, description, usage, examples, notes, aliases=()):
+    def command(name, summary, description, usage, examples, notes):
         sub = subparsers.add_parser(
             name,
-            aliases=aliases,
             help=summary,
             description=description,
             usage=f"%(prog)s {usage}".rstrip(),
@@ -741,35 +788,23 @@ def _build_argument_parser(json_errors: bool = False):
 
     set_parser = command(
         "set",
-        "Set one key in a vault file without opening it",
+        "Add a key, or replace its value if it exists",
         "Add or replace one key in a closed whole-file vault. No plaintext reaches disk.",
         "[OPTIONS] FILE KEY [VALUE]",
         _SET_EXAMPLES,
         _SET_NOTES,
-        aliases=_SET_NAMES[1:],
     )
-    completion.mark_file(
-        set_parser.add_argument("file", metavar="FILE", help="Whole-file vault YAML")
+    _add_set_arguments(set_parser)
+
+    create_parser = command(
+        "create",
+        "Add a key; refuse one that exists",
+        "Add one new key to a closed whole-file vault. No plaintext reaches disk.",
+        "[OPTIONS] FILE KEY [VALUE]",
+        _CREATE_EXAMPLES,
+        _CREATE_NOTES,
     )
-    set_parser.add_argument(
-        "key", metavar="KEY", help="Name or path of the key, such as db_password or aws.prod.key"
-    )
-    set_parser.add_argument(
-        "value",
-        metavar="VALUE",
-        nargs="?",
-        help="New string value (default: read stdin or prompt; use -- before a leading dash)",
-    )
-    set_parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help=(
-            "Check the file and key (and VALUE, if given) and say what would change, "
-            "reading no stdin and writing nothing"
-        ),
-    )
-    _add_json_result_option(set_parser)
-    _add_vault_options(set_parser, _DEFAULT_PASSWORD_HELP)
+    _add_set_arguments(create_parser)
 
     update_parser = command(
         "update",
@@ -1031,7 +1066,7 @@ def _main(argv=None):
     try:
         if args.action == "status":
             return _run_status(args)
-        if args.action in _SET_NAMES:
+        if args.action in ("set", "create"):
             return _run_set(args)
         if args.action == "completion":
             return completion.run_completion(args, parser)
@@ -1104,7 +1139,7 @@ def _main(argv=None):
         # PilferError for refusals, OSError and anything else for the rest.
         # Blank line after per-file ⚠️ blocks; keep a plain Error: summary line.
         # The split is intentional: the mutating commands (open, close, rekey, set,
-        # update, delete) have always printed "Error:", so scripts that match it keep working.
+        # create, update, delete) have always printed "Error:", so scripts that match it keep working.
         # find-keys and status are newer read-only commands that print "pilfer:" (see
         # _run_status) and use exit 2 for errors, which this path does not.
         # The exit status comes from the failure code (EXIT_STATUS), so a script
@@ -1269,6 +1304,8 @@ _DRY_VERBS = {"added": "add", "updated": "update"}
 
 
 def _run_set(args) -> int:
+    """pilfer set, and pilfer create, which refuses a key that exists."""
+    replace = args.action != "create"
     value = args.value
     warn_value_on_argv(args)
     # Before the password loads: a mistyped path should not cost a prompt or a
@@ -1290,6 +1327,7 @@ def _run_set(args) -> int:
             {args.key: CHECK_PLACEHOLDER if value is None else value},
             vault,
             check_only=True,
+            replace=replace,
         )
         action = actions[args.key]
         if args.json:
@@ -1305,9 +1343,9 @@ def _run_set(args) -> int:
         return 0
     if value is None:
         # Refuse before asking for the secret, not after someone has pasted it.
-        set_keys(args.file, {args.key: CHECK_PLACEHOLDER}, vault, check_only=True)
+        set_keys(args.file, {args.key: CHECK_PLACEHOLDER}, vault, check_only=True, replace=replace)
         value = read_value(args.key)
-    actions = set_keys(args.file, {args.key: value}, vault)
+    actions = set_keys(args.file, {args.key: value}, vault, replace=replace)
     if args.json:
         print(json.dumps(result_record(args.file, args.key, actions[args.key], False, True)))
     else:
